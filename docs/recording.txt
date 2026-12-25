@@ -1,0 +1,254 @@
+SATURN HODE                                                    Port Note
+
+
+                       RECORDING PLAY-THROUGHS
+
+
+Abstract
+
+   How to play the PC build so that the run is recorded and can be
+   replayed, exactly, by hode_mon. The recordings tell the Saturn port
+   which samples each screen really plays (residency.txt 3), and each
+   one is also a regression test: a replay that stops matching shows a
+   change altered the game.
+
+Table of Contents
+
+   1. Playing
+      1.1. Keys
+      1.2. Starting at a Checkpoint
+      1.3. Easier Play
+      1.4. Cutscenes
+   2. What Gets Recorded
+   3. Checking a Recording
+   4. What to Cover
+   5. Open Questions
+
+1.  Playing
+
+   Recording is off until turned on. In hode.ini - in the build output
+   directory next to hode.exe, build\pc\Win32\Debug\ for the Debug x86
+   build - under [engine]:
+
+      record=1
+
+   Then build hode_pc and press F5 in Visual Studio. Visual Studio sets
+   HODE_REC_DIR to the repository's recordings directory, so every
+   level played lands there. Run from a command prompt instead, set it
+   first or the files go to .\recordings under the working directory:
+
+      set HODE_REC_DIR=N:\DEV\GAMES\SATURN\HODE\recordings
+      hode.exe --datapath=N:\DEV\GAMES\SATURN\HODE\src\ASSETS
+
+   Each build directory has its own hode.ini. Settings take 0 or 1 for
+   off and on. A # comment must be on its own line; text after a value
+   becomes part of the value.
+
+   A level that does not fit the memory box stops hode_pc with a fatal
+   error, and the recording in progress is lost. when_full=continue
+   under [memory] plays on instead, with the memory taken from the PC
+   (arena.txt 5); such a recording replays like any other.
+
+1.1.  Keys
+
+   The defaults:
+
+   +----------------------+------------------------------------------+
+   | Key                  | Does                                     |
+   +======================+==========================================+
+   | arrows               | move, climb, crouch                      |
+   | Enter, left Alt, G   | jump                                     |
+   | left Ctrl, F         | run                                      |
+   | left Shift, H        | shoot                                    |
+   | Space, D             | run and shoot together                   |
+   | Esc                  | skip a cutscene; in a level, the exit    |
+   |                      | screen, which starts on No; Esc again    |
+   |                      | returns to the game                      |
+   | N                    | next checkpoint (1.2)                    |
+   | M                    | sound off, or back on (below)            |
+   +----------------------+------------------------------------------+
+
+   M silences only what reaches the speakers: the game goes on mixing
+   its sound as ever, so play and the recording are the same muted or
+   not, and pressing it skips no cutscene. The window title says
+   (muted) while it is off. It is never saved: every launch starts
+   with sound.
+
+   More keys go in hode.ini under [keys], one KEY=ACTION a line:
+
+      [keys]
+      Z=jump
+      X=shoot
+      C=run
+      Space=shoot+run
+      Return=none
+
+   KEY is an SDL key name, case ignored: Z, Return, Space, Left Ctrl,
+   Right Shift, Up, Keypad 8. ACTION is up, down, left, right, jump,
+   run, shoot, menu, next_checkpoint or mute, joined with + for a key that
+   does several, or none to take a key's default away. A line for a key
+   that has a default replaces it. A bad line is reported on the
+   console and otherwise ignored.
+
+   Closing the window ends the run; the recording so far is kept.
+
+1.2.  Starting at a Checkpoint
+
+   Start any level at any checkpoint, so a hard stretch can be skipped:
+   in Visual Studio, Project Properties, Debugging, Command Arguments,
+   add for example
+
+      --level=fort --checkpoint=2
+
+   or, without touching the project, in hode.ini:
+
+      [start]
+      level=fort
+      checkpoint=2
+
+   Comment the lines out, or leave level= empty, to start at the menu.
+   On the command line, --level wins over the whole [start] section and
+   --checkpoint over its checkpoint. Either way the menu is skipped,
+   the saved game is not updated, and the console says where the game
+   starts. A level the game does not know starts the menu instead; a
+   checkpoint past the level's last starts at the last.
+
+   hode.ini [cd] gives the menu's background loading a CD drive's
+   speed, to try what the Saturn's title does (menu.txt 5).
+
+   Levels are rock, fort, pwr1, isld, lava, pwr2, lar1, lar2 and dark,
+   by name or by number from 0 in that order. Checkpoints count from 0:
+
+   +-------+-------------+
+   | Level | Checkpoints |
+   +=======+=============+
+   | rock  | 0 - 7       |
+   | fort  | 0 - 4       |
+   | pwr1  | 0 - 9       |
+   | isld  | 0 - 4       |
+   | lava  | 0 - 5       |
+   | pwr2  | 0 - 2       |
+   | lar1  | 0 - 7       |
+   | lar2  | 0 - 11      |
+   | dark  | 0           |
+   +-------+-------------+
+
+   Stuck? Press N. The run ends - its recording is written - and the
+   level starts again, fresh, at the checkpoint after the last one
+   reached; from a level's last checkpoint, at the start of the next
+   level. Each run so started is its own recording and replays
+   exactly. A run skipped to counts as progress in a saved game.
+
+1.3.  Easier Play
+
+   There is no invulnerability. Death is an animation that commits the
+   game over, not a hit-point check, and suppressing it leaves Andy
+   stuck in it. Dying costs nothing here - the level restarts at the
+   last checkpoint and the recording carries on.
+
+   What there is:
+
+   o  The easy difficulty: in hode.ini under [engine], difficulty=0. 1
+      is normal, the default, and 2 hard. It applies when a level is
+      started with --level; a saved game started from the menu keeps
+      the difficulty saved with it, set in the menu's options.
+   o  Upstream's cheats, one bit each, added up: cheats=127 in hode.ini
+      under [engine] turns all seven on, and --cheats=MASK on the
+      command line does the same and wins over the ini:
+
+   +-----+-------------------------------------------------+
+   | Bit | Cheat                                           |
+   +=====+=================================================+
+   |   1 | spectre fireballs do not hit                    |
+   |   2 | plasma cannon kills in one hit                  |
+   |   4 | special powers kill in one hit                  |
+   |   8 | walk on lava                                    |
+   |  16 | gates do not crush                              |
+   |  32 | lava does not hit                               |
+   |  64 | rock shadows do not hit                         |
+   +-----+-------------------------------------------------+
+
+   Cheats and difficulty change the game, so both are written into
+   the recording and hode_mon replays with them. A cheated run is as
+   good as a clean one for what the recordings are for.
+
+   There is no cheat to pass a jump. N (1.2) is the way past one.
+
+   Do not change frame_duration in hode.ini: a recording assumes the
+   game's own 80 ms frame.
+
+1.4.  Cutscenes
+
+   Any fresh press of a mapped key or a pad button skips a cutscene,
+   the intro included, at once. A key already held when the cutscene
+   began does not, until it is let go and pressed again, so the jump
+   that ended in a fall does not skip the fall. Presses are taken from
+   key-down events, so a tap shorter than a frame still counts.
+
+   disable_cutscenes=1 under [engine] turns every cutscene off; it is
+   upstream's disable_paf under a plainer name. Cutscenes are never
+   part of a recording, so either way the recordings are the same.
+
+2.  What Gets Recorded
+
+   Every run of a level - from its starting checkpoint until it is
+   finished, quit or the window closed - is one file, named
+
+      <level>_cp<checkpoint>_<date>_<time>.dem
+
+   A few kilobytes a minute. Finishing a level and going on to the
+   next starts a new file. The format is HOD.DEM's own, with the
+   cheats and one checksum of the game's state per frame added
+   (src/rec_format.h).
+
+   A run starts from the same state however it was reached - from the
+   menu, a finished level, or next_checkpoint - so each file replays on
+   its own (changes.txt 2).
+
+3.  Checking a Recording
+
+      py -3.10 tools/mon_sweep.py
+
+   replays every file in recordings/ and lists them in measurements.txt
+   8. A good recording has Checked equal to Frames and Same yes.
+
+   One file on its own:
+
+      hode_mon --datapath=src\ASSETS --replay=recordings\FILE.dem
+
+   prints a REPLAY line; mismatches=0 is a good recording.
+
+   While a level is played, its sound is mixed one game frame at a time
+   on the main thread and queued, so that replays are exact
+   (hode_mon.txt 2.1). The sound may lag the picture slightly or crack
+   once as a level starts; the game itself is unaffected.
+
+4.  What to Cover
+
+   What matters is screens, not finishing: each screen of each level
+   visited, with its monsters and machinery doing what they do. Short
+   runs from several checkpoints are as useful as one long run.
+   Several runs over the same screens are better than one, because a
+   screen's sounds depend on what happens there.
+
+   With any cheat on, the top of the screen shows where Andy is, for
+   example P4 S07 0 R1:
+
+   +------+-----------------------------------------------------------+
+   | Part | Meaning                                                   |
+   +======+===========================================================+
+   | P4   | the level, by number (1.2): 4 is lava                     |
+   | S07  | the screen Andy is on, numbered within the level          |
+   | 0    | that screen's state: which version of it is shown, as     |
+   |      | when a door has opened or a bridge fallen                 |
+   | R1   | the checkpoint a death returns to; a recording's name     |
+   |      | carries the one its run started from                      |
+   +------+-----------------------------------------------------------+
+
+   measurements.txt 9 counts the screens visited per level.
+
+5.  Open Questions
+
+   o  Whether a recording made with sound off, or on a machine whose
+      audio device fails to open, still replays: the frame-driven mixer
+      runs only while a device is open.

@@ -1,0 +1,206 @@
+SATURN HODE                                                    Port Note
+
+
+                       SAMPLES IN THE SATURN'S FORM
+
+
+Abstract
+
+   The sound chip plays plain PCM, 8 or 16 bits, so every sample is
+   converted as its level loads: to 8-bit signed PCM, at 11025 Hz
+   unless a table keeps it at the data's 22050 Hz or lowers it to 5512
+   Hz, scaled to full range with a gain to restore its level. This note
+   says how a sample is converted, how its rate is chosen, how the
+   converted form plays, and what it costs. The code is src/pcm8.cpp and
+   Resource::loadSssPcm().
+
+Table of Contents
+
+   1. The Form
+   2. Converting
+   3. Choosing a Sample's Rate
+   4. Playing
+   5. What It Costs
+   6. Open Questions
+
+1.  The Form
+
+   The PC data stores a sample in 80 ms strides, each a table of 256
+   16-bit values and one 8-bit index per sample into it, at 22050 Hz;
+   upstream decoded it to 16-bit PCM, about twice the size of the file.
+   Converted, a sample is one signed byte per sample per channel, at
+   22050, 11025 or 5512 Hz, and stereo stays interleaved. SssPcm (resource.h)
+   keeps beside it:
+
+   +-----------+-------------------------------------------------------+
+   | Field     | What                                                  |
+   +===========+=======================================================+
+   | ptr       | the converted data, in the memory box (arena.txt)     |
+   | dataSize  | its size in bytes                                     |
+   | rateShift | 0 for 22050 Hz, 1 for 11025 Hz, 2 for 5512 Hz         |
+   | gain      | pcm8Gain() of the peak: Q8, 127 maps back to the peak |
+   | crc       | CRC-32 of the sample's bytes in the SSS file          |
+   | pcmSize   | the size decoded to 16 bits at 22050 Hz, as upstream  |
+   +-----------+-------------------------------------------------------+
+
+   A sample is scaled so its peak is 127 before it is rounded to 8
+   bits, and the gain puts its level back when it plays: a quiet sample
+   keeps all 8 bits instead of using a few, which is where 8-bit sound
+   hisses. The sound chip's per-voice level does the same work for
+   nothing.
+
+2.  Converting
+
+   Resource::loadSssPcm() reads a sample's SSS bytes once, decodes
+   them a stride at a time, and feeds the 16-bit frames to a
+   Pcm8Converter twice: the first pass finds the peak of what it would
+   write, the second writes. Each halving of the rate is a stage that
+   first passes the frames through a 27-tap half-band low-pass,
+   Blackman-windowed, so what is above half the new rate - 5.5 kHz for
+   11025 Hz - is dropped rather than folded back as noise; each kept
+   frame lines up with an even input frame. 5512 Hz is two stages, one
+   feeding the next, and drops what is above 2.75 kHz.
+
+   At a level's start every sample loads, one after another, through
+   one scratch block the size of the level's largest, so the converted
+   samples lie end to end in the box. A sample loaded alone takes a
+   block of its own for its SSS bytes and frees it.
+
+   On the Saturn this work would be most of a level's loading, so the
+   samples are converted on the PC instead: hode_mon --pcm8 (hode_mon.txt
+   3), run by tools/sat_build.py, loads each sound set - SETUP.DAT's and
+   every level's - and writes its samples as the engine converted them
+   to an .S8 file beside its SSS on the disc. Resource::openPcm8() opens
+   a sound set's .S8 when there is one, and loadSssPcm() reads a sample
+   from it as it is, when its place in the table and its sizes agree;
+   without one, as on the PC, it converts. The bytes are the
+   converter's either way: a set read from its .S8 and written again
+   comes out the same. rock's is 1.9 MB against its SSS's 5.4 MB, and
+   in Kronos its start went from about 130 s to 16 s
+   (saturn_engine.txt 8).
+
+   An .S8 file is little-endian: "PCM8", the version, the entry count,
+   then for each sample of the set's SSS PCM table, in order, its
+   offset in the file, size, the SSS size and 16-bit size it was made
+   from, CRC, gain and rate shift - all zero for a sample not there -
+   then the samples' bytes.
+
+3.  Choosing a Sample's Rate
+
+   pcm8RateShift() looks a sample's CRC up in kRateOverrides, in
+   pcm8.cpp, for a rate of 22050 or 5512 Hz; a sample not in it is kept
+   at 11025 Hz. The CRC is of the
+   SSS bytes, so one entry covers the sample in every level that
+   carries it.
+
+   tools/wav_dump.py writes what is needed to choose:
+
+   +--------------------------+------------------------------------------+
+   | Where                    | What                                     |
+   +==========================+==========================================+
+   | build/wav/distinct/      | each of the 635 distinct samples once,   |
+   |                          | as the PC plays it                       |
+   | build/wav/distinct_sat/  | the same samples, same names, as the     |
+   |                          | Saturn plays them: converted, read back  |
+   |                          | as the mixer reads them, written as      |
+   |                          | 16-bit 22050 Hz at the same level        |
+   | build/wav/distinct.csv   | per sample: crc, sat_rate, sat_bytes,    |
+   |                          | loss_db, the levels that use it, and how |
+   |                          | often play heard it                      |
+   +--------------------------+------------------------------------------+
+
+   loss_db is how much quieter the converted sample is than the
+   original, in dB: what 11 kHz took away above 5.5 kHz. Most samples
+   lose under 1 dB; 17 lose over 6, the hiss, splash and metal sounds,
+   and those are the ones to hear first. Keeping a sample at 22 kHz
+   doubles its size in every level that carries it.
+
+   pwr1 fits the box only with samples at 5512 Hz (section 5). Its 30
+   largest are kept at 5512 Hz: chosen by size, not by ear, as the ones
+   that save the most. Every sample of a level loads at its start, one
+   after another, so which samples shrink leaves no gaps, and the
+   largest give the most room.
+
+   build/wav/pwr1_rates/ is for changing that choice. It holds each of
+   pwr1's 303 samples three times under one name - orig/ as the PC
+   plays it, saturn/ at the rate kept, 5k/ at 5512 Hz - written as
+   16-bit 22050 Hz. The name starts with the sample's rank, by the
+   bytes 5512 Hz saves against 11025 Hz whatever rate is kept, so a
+   rank stays put as choices change. rates.csv gives each sample's KB
+   at each rate, the running total saved, the rate kept, loss_5k_db -
+   how much quieter 5512 Hz is than the kept rate - its crc, and the
+   other levels that carry it, which a choice lowers too.
+   listen_5k.m3u8 plays the 5512 Hz copies in rank order and
+   compare.m3u8 each sample's three copies in turn, for foobar2000 or
+   any player that reads m3u8. wav_dump.py --rates names other levels
+   to do the same for.
+
+   +------------------+-----------------------------------+
+   | pwr1, by rank    | Saved at 5512 Hz, KB              |
+   +==================+===================================+
+   | largest 10       |                               168 |
+   | largest 20       |                               284 |
+   | largest 30       |                               379 |
+   | largest 50       |                               528 |
+   | largest 100      |                               795 |
+   | all 303          |                              1230 |
+   +------------------+-----------------------------------+
+
+   165 of the 303 lose under 1 dB more at 5512 Hz than at 11025 Hz, and
+   15 lose 6 dB or more.
+
+4.  Playing
+
+   A sound's place in its sample, SssObject::currentPcmPos, is counted
+   in the 16-bit 22050 Hz words of upstream's decoded data, whatever
+   the sample's form: the sound scripts seek in those words, and the
+   mixer moves a playing sound on one stride, 80 ms, per game frame.
+   So a sample's form changes what is heard, and nothing the game does:
+   every recording replays as before (measurements.txt 8). A sound
+   whose sample was not loaded when it was placed has no place,
+   kNoPcmPos, and never plays, as upstream's null pointer did.
+
+   The mixer (mixer.cpp) reads a sample through pcm8Sample(): a 22 kHz
+   one frame for frame, one at a lower rate interpolated linearly
+   between its frames, the gain applied; volume and panning are
+   upstream's. The sound chip plays such a sample by its pitch setting
+   instead.
+
+5.  What It Costs
+
+   The 635 distinct samples come to 25977 KB as 16-bit and 6115 KB
+   converted, with pwr1's 30 largest at 5512 Hz (section 3). Per level,
+   converted:
+
+   +-------+---------+-------------+-----------+
+   | Level | Samples | 16-bit, KB  | Saturn, KB|
+   +=======+=========+=============+===========+
+   | rock  |     242 |        8024 |      1931 |
+   | fort  |     158 |        4392 |      1087 |
+   | pwr1  |     303 |        9843 |      2082 |
+   | isld  |     265 |        7738 |      1851 |
+   | lava  |     227 |        6122 |      1420 |
+   | pwr2  |     230 |        6959 |      1516 |
+   | lar1  |     332 |        9450 |      2197 |
+   | lar2  |     280 |        7538 |      1790 |
+   | dark  |      87 |        4785 |      1183 |
+   +-------+---------+-------------+-----------+
+
+   With every sample at 11025 Hz, the memory box was full in pwr1 -
+   5747 of 5760 KB, and some requests found no gap. With its 30 largest
+   at 5512 Hz, 379 KB less, every level fits, pwr1 with the least of
+   the box to spare [measurements.txt 10]. A sample in pwr1 can go
+   back to 11025 Hz only if one of about the same size takes its place.
+
+   In sound RAM the converted samples fit: at most 364 KB is playing at
+   once in any replay, never over 512 KB, and the busiest frame copies
+   119 KB into it [measurements.txt 8].
+
+6.  Open Questions
+
+   o  Which samples keep 22 kHz, by ear, from build/wav/distinct_sat/;
+      and which go to 5512 Hz, from build/wav/pwr1_rates/.
+   o  Whether 8-bit rounding wants dither on long quiet tails, heard as
+      a grainy fade.
+   o  How the sound chip interpolates between a sample's frames when it
+      plays at a lower pitch; the PC mixer interpolates linearly.

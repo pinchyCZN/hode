@@ -1,0 +1,139 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Project DefaultTargets="Build" ToolsVersion="15.0" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <!--
+    hode_mon: headless measurement build (docs/hode_mon.txt).
+    Win32 only, on purpose: 4-byte pointers, as on the SH-2, so measured
+    struct and heap sizes carry over. No SDL; src/mon/system_mon.cpp is
+    the System. src/mon/mon_hooks.h is force-included after
+    msvc_compat.h to count allocations and file reads.
+  -->
+  <ItemGroup Label="ProjectConfigurations">
+    <ProjectConfiguration Include="Debug|Win32">
+      <Configuration>Debug</Configuration>
+      <Platform>Win32</Platform>
+    </ProjectConfiguration>
+    <ProjectConfiguration Include="Release|Win32">
+      <Configuration>Release</Configuration>
+      <Platform>Win32</Platform>
+    </ProjectConfiguration>
+  </ItemGroup>
+  <PropertyGroup Label="Globals">
+    <VCProjectVersion>15.0</VCProjectVersion>
+    <ProjectGuid>{A4C2E7D9-3B15-4F68-8E40-2C9B7D1F5A23}</ProjectGuid>
+    <RootNamespace>hode_mon</RootNamespace>
+    <WindowsTargetPlatformVersion>10.0.17134.0</WindowsTargetPlatformVersion>
+  </PropertyGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.Default.props" />
+  <PropertyGroup Label="Configuration">
+    <ConfigurationType>Application</ConfigurationType>
+    <PlatformToolset>v141</PlatformToolset>
+    <CharacterSet>MultiByte</CharacterSet>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(Configuration)'=='Debug'" Label="Configuration">
+    <UseDebugLibraries>true</UseDebugLibraries>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(Configuration)'=='Release'" Label="Configuration">
+    <UseDebugLibraries>false</UseDebugLibraries>
+  </PropertyGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.props" />
+  <ImportGroup Label="PropertySheets">
+    <Import Project="$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props" Condition="exists('$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props')" Label="LocalAppDataPlatform" />
+  </ImportGroup>
+  <PropertyGroup>
+    <OutDir>$(ProjectDir)build\mon\$(Configuration)\</OutDir>
+    <IntDir>$(ProjectDir)build\mon\obj\$(Configuration)\</IntDir>
+    <TargetName>hode_mon</TargetName>
+    <LinkIncremental>false</LinkIncremental>
+    <LocalDebuggerWorkingDirectory>$(OutDir)</LocalDebuggerWorkingDirectory>
+    <LocalDebuggerCommandArguments>--datapath=$(ProjectDir)src\ASSETS --savepath=$(OutDir) --level=rock --frames=500</LocalDebuggerCommandArguments>
+    <DebuggerFlavor>WindowsLocalDebugger</DebuggerFlavor>
+  </PropertyGroup>
+  <ItemDefinitionGroup>
+    <ClCompile>
+      <WarningLevel>Level3</WarningLevel>
+      <SDLCheck>false</SDLCheck>
+      <ConformanceMode>false</ConformanceMode>
+      <MultiProcessorCompilation>true</MultiProcessorCompilation>
+      <AdditionalIncludeDirectories>$(ProjectDir)src\win32;$(ProjectDir)src\mon;$(ProjectDir)src;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <ForcedIncludeFiles>msvc_compat.h;mon_hooks.h;%(ForcedIncludeFiles)</ForcedIncludeFiles>
+      <PreprocessorDefinitions>HODE_MON;_CRT_SECURE_NO_WARNINGS;_CRT_NONSTDC_NO_DEPRECATE;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <DisableSpecificWarnings>4244;4267;4305;4800;%(DisableSpecificWarnings)</DisableSpecificWarnings>
+    </ClCompile>
+    <Link>
+      <SubSystem>Console</SubSystem>
+      <GenerateDebugInformation>true</GenerateDebugInformation>
+      <!-- No ASLR: code, statics and stack at the same addresses every run, so
+           the map file and the debugger's addresses hold from run to run. -->
+      <RandomizedBaseAddress>false</RandomizedBaseAddress>
+      <GenerateMapFile>true</GenerateMapFile>
+    </Link>
+  </ItemDefinitionGroup>
+  <ItemDefinitionGroup Condition="'$(Configuration)'=='Debug'">
+    <ClCompile>
+      <Optimization>Disabled</Optimization>
+      <DebugInformationFormat>ProgramDatabase</DebugInformationFormat>
+      <PreprocessorDefinitions>_DEBUG;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <RuntimeLibrary>MultiThreadedDebugDLL</RuntimeLibrary>
+    </ClCompile>
+  </ItemDefinitionGroup>
+  <ItemDefinitionGroup Condition="'$(Configuration)'=='Release'">
+    <ClCompile>
+      <Optimization>MaxSpeed</Optimization>
+      <IntrinsicFunctions>true</IntrinsicFunctions>
+      <PreprocessorDefinitions>NDEBUG;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <RuntimeLibrary>MultiThreadedDLL</RuntimeLibrary>
+    </ClCompile>
+  </ItemDefinitionGroup>
+  <ItemGroup>
+    <ClCompile Include="src\andy.cpp" />
+    <ClCompile Include="src\arena.cpp" />
+    <ClCompile Include="src\benchmark.cpp" />
+    <ClCompile Include="src\fileio.cpp" />
+    <ClCompile Include="src\fs_posix.cpp" />
+    <ClCompile Include="src\game.cpp" />
+    <ClCompile Include="src\level1_rock.cpp" />
+    <ClCompile Include="src\level2_fort.cpp" />
+    <ClCompile Include="src\level3_pwr1.cpp" />
+    <ClCompile Include="src\level4_isld.cpp" />
+    <ClCompile Include="src\level5_lava.cpp" />
+    <ClCompile Include="src\level6_pwr2.cpp" />
+    <ClCompile Include="src\level7_lar1.cpp" />
+    <ClCompile Include="src\level8_lar2.cpp" />
+    <ClCompile Include="src\level9_dark.cpp" />
+    <ClCompile Include="src\lzw.cpp" />
+    <ClCompile Include="src\mdec.cpp" />
+    <ClCompile Include="src\menu.cpp" />
+    <ClCompile Include="src\mixer.cpp" />
+    <ClCompile Include="src\monsters.cpp" />
+    <ClCompile Include="src\paf.cpp" />
+    <ClCompile Include="src\pcm8.cpp" />
+    <ClCompile Include="src\random.cpp" />
+    <ClCompile Include="src\resource.cpp" />
+    <ClCompile Include="src\screenshot.cpp" />
+    <ClCompile Include="src\sound.cpp" />
+    <ClCompile Include="src\staticres.cpp" />
+    <ClCompile Include="src\util.cpp" />
+    <ClCompile Include="src\video.cpp" />
+    <ClCompile Include="src\win32\packcheck.cpp" />
+    <ClCompile Include="src\win32\arena_win32.cpp" />
+    <ClCompile Include="src\win32\cd_model.cpp" />
+    <ClCompile Include="src\mon\mon_main.cpp" />
+    <ClCompile Include="src\mon\system_mon.cpp" />
+    <ClCompile Include="src\mon\mon_residency.cpp" />
+    <ClCompile Include="src\mon\mon_soundcache.cpp" />
+    <ClCompile Include="src\mon\mon_pcm8.cpp" />
+    <ClCompile Include="src\mon\mon_wav.cpp" />
+    <ClCompile Include="src\mon\mon_replay.cpp">
+      <PreprocessorDefinitions>MON_NO_HOOKS;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+    </ClCompile>
+    <ClCompile Include="src\mon\mon_track.cpp">
+      <PreprocessorDefinitions>MON_NO_HOOKS;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+    </ClCompile>
+  </ItemGroup>
+  <ItemGroup>
+    <ClInclude Include="src\mon\mon.h" />
+    <ClInclude Include="src\mon\mon_hooks.h" />
+    <ClInclude Include="src\win32\msvc_compat.h" />
+  </ItemGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
+</Project>

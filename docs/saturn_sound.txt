@@ -1,0 +1,188 @@
+SATURN HODE                                                    Port Note
+
+
+                         SOUND ON THE SATURN'S SCSP
+
+
+Abstract
+
+   hode_sat plays the game's sound on the SCSP, the Saturn's sound
+   chip: each game frame, the sounds the engine's mixer would sum are
+   played by the chip's voices instead, from samples copied into its
+   sound RAM as they are first played. The SH-2 then does none of the
+   summing, which was three quarters of a busy frame (saturn_engine.txt
+   8). This note says how the chip is taken over, how a sound becomes a
+   voice, how its level and pan are set, how sound RAM is kept, how it
+   is checked against the PC, and what it costs, and how a cutscene's
+   sound is streamed to it. The code is src/saturn/sat_scsp.cpp.
+
+Table of Contents
+
+   1. The Chip
+   2. From the Mixer's Queue to Voices
+   3. Level and Pan
+   4. Sound RAM
+   5. Checking It
+   6. What It Costs
+   7. A Cutscene's Sound
+   8. Open Questions
+
+1.  The Chip
+
+   The SCSP has 32 slots, each a voice that plays PCM from its 512 KB of
+   sound RAM at its own pitch, envelope, level and pan, and sums them.
+   It is normally driven by the 68000, which runs a sound driver;
+   satScspInit() stops the 68000 instead, with the SMPC's SNDOFF
+   command, and the SH-2 writes the slots' registers itself, at
+   25B00000H, and sound RAM, at 25A00000H. With no driver, all 512 KB is
+   the samples'. The master volume is 15; the pause menu's MUTE sets it
+   to 0 and back (saturn_engine.txt 5): only what is heard changes.
+
+   A slot is set to play 8-bit PCM (PCM8B) once (LPCTL 0) from a start
+   address, for LEA samples, at 44100 Hz shifted by its octave: OCT -1,
+   -2 and -3 for 22050, 11025 and 5512 Hz, so a sample plays at its own
+   rate (samples.txt 1). The envelope attacks and releases at once. The
+   chip reads an 8-bit sample as the high byte of a 16-bit one, signed,
+   as the converted samples are.
+
+2.  From the Mixer's Queue to Voices
+
+   Each game frame the engine's sound scripts fill the mixer's queue:
+   each sound playing, its sample, its place in 22050 Hz frames, its
+   gain and pan (saturn_engine.txt 6). satScspFrame() takes it. A sound
+   whose sample and place are the ones the last frame left - its place
+   then plus 1764, a frame of 80 ms - carries on: its voice keeps
+   playing, and its level and pan are set again. Any other sound starts
+   a voice at its place; a voice whose sound is not in the queue is
+   keyed off. A stereo sample takes two voices, one panned hard left,
+   one hard right.
+
+   One KYONEX write applies every slot's KYONB at once, and a slot keys
+   on only when it is not already keyed - a slot whose sample has run
+   out stays keyed - so a frame keys off first, with one KYONEX, then
+   sets up and keys on, with another.
+
+   The sound scripts run on the game's random generator, and nothing
+   here feeds back into them: the game plays the same whether the SCSP
+   plays or not (saturn_engine.txt 8).
+
+3.  Level and Pan
+
+   The PC mixer plays a sample's value s at (s x gain / 256) x pan /
+   16384 x 1.1875 on each side (mixer.cpp); a slot plays it at (s << 8)
+   x 2^(-TL/16) on its loud side, at DISDL 7, TL in steps of 0.375 dB. So
+   a side's TL is -16 log2(gain x pan x 1.1875 / 2^30), worked out with
+   integers from the product's top bit and the four below it. The voice
+   takes the louder side's TL, and DIPAN quietens the other by the
+   difference, in steps of 3 dB (8 of TL's); 15 is silence, and bit 4
+   picks the right. panType 1 or 2, one side only, is the other side at
+   0.
+
+4.  Sound RAM
+
+   Sound RAM is a cache (residency.txt 3): a sample is copied in the
+   first time it plays, from its place in the memory box, and stays.
+   When there is no gap for it, the sample played longest ago that no
+   voice plays is dropped, until there is; if none can go, the sound is
+   not played and counted as a miss. A stereo sample is copied as its
+   two channels one after the other. The CPU copies 16 bits at a time.
+   At a level's start and end the cache is emptied, as the samples'
+   memory is about to be reused.
+
+   All 512 KB are there only with MEM4MB, bit 9 of the common register
+   at 25B00400H, set; satScspInit() sets it, and the mute keeps it.
+   Clear, the SCSP addresses 128 KB, repeated every 128 KB: a sample
+   copied above 128 KB lands on one below, and its voice later plays the
+   other's bytes. With it clear, 138 of the first 500 voices of
+   pwr1_cp02_20261222_044710.dem started on bytes that were not their
+   sample's; with it set, none.
+
+5.  Checking It
+
+   The GDB stub's "monitor wav start FILE" and "wav stop"
+   (tools/kronos.py wav) record what Kronos's SCSP generates, 16-bit
+   stereo at 44100 Hz, as it is made; hode_mon --mixwav writes the PC's
+   mix of a replay, frame by frame. Replaying
+   rock_cp00_20261222_043822.dem, frames 5 to 700, both builds came out
+   within 0.4 dB of each other in loudness, and the first 8 s matched
+   their loudness frame for frame (correlation 0.98 and 0.99 in 4 s
+   pieces); later pieces drift, as the SCSP plays in real time while a
+   slow frame stretches the game's. Both recordings are in
+   build/sat/audio/, to hear, with pwr1_cp02_20261222_044710.dem's: the
+   PC's, and the Saturn's with MEM4MB set and clear (section 4).
+
+6.  What It Costs
+
+   In the same replay, in Kronos:
+
+   +------------------------------------------+----------------------+
+   | What                                     | Figure               |
+   +==========================================+======================+
+   | voices at once, at most                  | 16 of 32             |
+   | sounds not played                        | 0                    |
+   | sound RAM in use                         | 408 to 443 KB        |
+   | copied into it, 700 frames               | 1.6 MB               |
+   | the most one frame spent copying         | 73 ms                |
+   | frames over 80 ms, the screen changes    | 2%                   |
+   | aside, with the SCSP playing             |                      |
+   +------------------------------------------+----------------------+
+
+   The copying is the SCSP's cost on the SH-2: a frame that starts
+   several new samples copies them all.
+
+7.  A Cutscene's Sound
+
+   A cutscene's sound is not the mixer's queue but samples: PafPlayer
+   decodes it to 16-bit stereo at 22050 Hz and hands it out through the
+   audio callback it sets for the cutscene's length, which the PC copies
+   to its output as it is. On the Saturn, a callback other than the
+   game's own starts a stream, and the game's set back ends it
+   (system_saturn.cpp setAudioCallback()).
+
+   The stream is two slots, 30 and 31, playing 16-bit PCM in a loop
+   (LPCTL 1, LSA 0, LEA 8192) at 22050 Hz, TL 0 and DISDL 7, one hard
+   left and one hard right, as a stereo sample's: each loops over its
+   channel's ring of 8192 samples, 16 KB, in the top 32 KB of sound RAM,
+   from 78000H. LEA is the first sample not played: the slot goes back
+   to LSA on reaching it. The start stops the game's voices, as the PC's
+   mixer stops when its callback is taken, drops the samples in the
+   ring's room, and keeps the samples' cache below it until the stream
+   ends.
+
+   The ring is filled a half at a time, 4096 frames, 186 ms, paced by
+   the chip: both halves before the slots key on, then each half once
+   the left slot is seen playing the other. MSLC, at 25B00408H, selects
+   the slot, and CA, bits 10 to 7 there, is then the top four bits of
+   its sample offset, bit 7 the half. The frame's wait looks every 80 ms
+   (saturn_engine.txt 6), in a level too, as nothing else ticks while a
+   cutscene plays; a look needs to come at least once a half. What is
+   heard lags what is decoded by 186 to 372 ms. A ring written by the
+   SH-2's timer instead, 1764 frames each 80 ms, overran in Kronos two
+   minutes into the intro: there the timer runs 0.1% fast against the
+   SCSP, as Kronos clocks the SH-2 at 26.8741 MHz and satTickHz() takes
+   26.8466.
+
+   Recorded by Kronos's "monitor wav" over the whole intro, cutscene 0,
+   by sat_build.py --cutscene 0, against its sound decoded on the PC as
+   PafPlayer does: at one alignment from start to end, 40686 of 40724
+   pieces of 10 ms are within 10% of it, at 0.07 dB below its level.
+   The 38 others are its last 0.4 s, still queued when the pictures end
+   and dropped with the callback, as the PC drops what it has queued.
+
+8.  Open Questions
+
+   o  The copies by SCU DMA, or spread over frames, so no frame spends
+      tens of ms on them; and how fast sound RAM takes them on the
+      hardware.
+   o  Sounds whose place jumps - a script seeking in its sample - start
+      their voice again at the new place; whether that clicks.
+   o  A sample longer than 65535 frames, LEA's limit, stops early; none
+      is so long at its kept rate today.
+   o  The PC mixer clips each sample sum to 16 bits; the SCSP sums to 18
+      bits and then scales: whether loud scenes sound alike.
+   o  Whether the hardware's CA counts a 16-bit slot's offset in samples,
+      as Kronos does, or in bytes, which would make bit 7 a quarter of
+      the ring and not its half.
+   o  A cutscene in a level, its sound and the level's samples together
+      in sound RAM, is untested, as is whether a level and a cutscene
+      fit the memory box together (arena.txt 6).

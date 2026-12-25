@@ -1,0 +1,205 @@
+SATURN HODE                                                    Port Note
+
+
+                       THE MENU AND ITS LOADING
+
+
+Abstract
+
+   The game starts at its title screen - Assign Player, Play, Options,
+   Exit Game - and its menus, whose pictures and sprites SETUP.DAT
+   holds. This note says what the menu's data is, how the engine reads
+   it in parts so the title shows after its own 40 KB rather than after
+   all 2.3 MB, how a wait on loading - the title's, or a level's - is
+   shown as one percentage, how the PC can be given a CD drive's speed
+   to try it, and how hode_sat runs the menu. The code
+   is src/menu.cpp and src/resource.cpp (Menu::loadData(),
+   Resource::readDatMenuBuffer()).
+
+Table of Contents
+
+   1. The Menu's Data
+   2. Upstream's Loading
+   3. Loading in Parts
+   4. Showing a Wait
+   5. A CD Drive's Speed on the PC
+   6. The Menu on the Saturn
+   7. Open Questions
+
+1.  The Menu's Data
+
+   SETUP.DAT holds the menu's two buffers one after the other, then the
+   menu's sound set. Version 10, the PC CD's:
+
+   +--------------+-----------------------------------------+-----------+
+   | Buffer       | Holds                                   | Bytes     |
+   +==============+=========================================+===========+
+   | _menuBuffer1 | the title's and the player screen's     |    39 721 |
+   |              | pictures and sprites, the digits        |           |
+   |              | the cutscene thumbnails (22)            |   254 760 |
+   |              | the checkpoint thumbnails (57)          |   660 060 |
+   |              | the sound lists                         |     1 436 |
+   | _menuBuffer0 | the icons (48 sprite groups)            |   681 412 |
+   |              | the option buttons (25)                 |   278 846 |
+   |              | the option screens' pictures (15 of 19) |   301 180 |
+   |              | the level thumbnails (8)                |    64 056 |
+   |              | the option transitions (84)             |       672 |
+   +--------------+-----------------------------------------+-----------+
+
+   The menu's samples, its sound set, are 994 KB more, read converted
+   on the Saturn (SETUP.S8, samples.txt 2). The title draws its picture
+   and sprites and plays the sound lists' sounds; Assign Player takes a
+   checkpoint thumbnail's colours for its palette; the options screens
+   draw the rest over a video from HOD.PAF, each move between them a
+   cutscene of its own (section 6).
+
+2.  Upstream's Loading
+
+   Upstream reads both buffers whole, and the samples, before the title
+   shows. Version 10's bufferSize0 counts both buffers, so upstream
+   allocated and read _menuBuffer1's size again past the end of
+   _menuBuffer0 - 956 KB of the sound set behind, never used. The
+   engine reads _menuBuffer0 at its own size, bufferSize0 less
+   bufferSize1: the menu needs 2.3 MB, not 3.2.
+
+3.  Loading in Parts
+
+   The menu reads its data in three parts, in the order the file holds
+   it, so the drive reads straight on:
+
+   o  The title's: the samples, then the first 48 KB of _menuBuffer1,
+      which hold the title's 39 721 bytes, before the title shows
+      (Menu::loadTitleData()).
+   o  The rest of _menuBuffer1, then _menuBuffer0, while the title
+      plays: each frame Menu::pumpData() reads what the file system has
+      without waiting (FileSystem::readable()) and hints the rest
+      (FileSystem::prefetch()), and sets each buffer up once it is
+      whole.
+   o  Whatever is left, at once, when a screen needs it
+      (Menu::requireData()): Assign Player waits for _menuBuffer1,
+      Options for both.
+
+   Resource::readDatMenuBuffer() waits for a buffer's first bytes,
+   every buffer before it whole; Resource::pumpDatMenuBuffers() reads
+   what comes without a wait. The title's sounds wait for the sound
+   lists, at the end of _menuBuffer1: until they are read a sound is not
+   played. A sector-aligned SETUP.DAT (version 1.2 and later) is read
+   whole as upstream, its sectors read from their start.
+
+   Every way of reading it sets up the same menu: hode_mon --menu
+   (hode_mon.txt) digests both buffers and every pointer into them, the
+   same read at once, in the background, or at a drive's speed.
+
+4.  Showing a Wait
+
+   A wait on loading is a session (Resource::beginLoading()): a total
+   of bytes, known before the bulk of the reads, and every byte the
+   engine reads until it ends counts against it (fileio.h
+   g_fileReadHook, from File::read() and SectorFile::read()). Its
+   percentage goes to System::showLoading() as it rises; it never goes
+   back and stays below 100 until the session ends. A part sized only
+   by a header read later adds itself (growLoading()).
+
+   +----------------------+----------------------------------------------+
+   | Session              | Total                                        |
+   +======================+==============================================+
+   | the menu's start,    | SETUP.S8's size, the 48 KB of the title's    |
+   | samples to title     | data, and the sound set's tables when its    |
+   |                      | header is read                               |
+   | a level, its name    | the .MST's and the .S8's sizes, both read    |
+   | shown                | whole; the sprites' and the start screen's   |
+   |                      | and its neighbours' backgrounds, from the    |
+   |                      | .LVL's tables, read before the sprites; the  |
+   |                      | .SSS's tables when its header is read        |
+   | Assign Player's or   | what is left of the buffers it waits for     |
+   | Options' wait        |                                              |
+   +----------------------+----------------------------------------------+
+
+   A level's session begins in Resource::loadLvlData(), once its tables
+   are read, and ends after Game::restartLevel() has read the start
+   screens, before the first frame. The start screen is the
+   checkpoint's (Game::mainLoop()). Measured by hode_mon with the
+   Saturn's samples in the data path, every level at every checkpoint
+   reads 99.70% to 99.86% of its total - the rest are bytes a seek
+   skips - and the title 100.07%, the sound header's few bytes over.
+
+   The PC shows SETUP.DAT's loading image, PLEASE WAIT LOADING, before
+   each level (Game::displayLoadingScreen()) and no figure; its reads
+   are too fast to see. hode_sat shows the same image with a line below
+   it: LOADING, the level's name, and the percentage - LOADING ROCK 42%
+   - in its own 5x7 font (sat_font.cpp), on the page shown at once. The
+   line sits in the image's rows 138 to 191, which are black, so a new
+   figure redraws only its own strip.
+
+   The image is in work RAM from SETUP.DAT's first read, 6 KB kept with
+   the font's part (changes.txt 3). hode_sat decodes it once, as soon as
+   that read is done, into video RAM bank B (sat_status.h
+   SAT_VRAM_PICTURE), and copies it to the screen at a wait's first
+   line; in Kronos the decoding takes 53 ms and the copy and the
+   palette 5 ms. The image's palette goes with it, with entry 254, which
+   the image leaves unused, made white for the line; entry 0 is black,
+   so the border stays black. Before the image is decoded, from the
+   disc's first read to 1.2 s in, the line is LOADING alone, white on
+   black in palette entries 255 and 0. In Kronos rock's loading takes
+   15 s, its figure shown from half a second in.
+
+5.  A CD Drive's Speed on the PC
+
+   FileSystem_CdModel (src/win32/cd_model.cpp) gives the background
+   reads a drive's speed: the drive reads from the first byte of the
+   last hint, after a seek, at a constant rate by the game's clock, and
+   readable() gives what it has read. A hint carrying on from where it
+   is keeps it reading. Reads never hinted are not slowed. hode_pc
+   takes it from hode.ini:
+
+      [cd]
+      kbs=300
+      seek_ms=1000
+
+   kbs=0, the default, turns it off. hode_mon takes --cd=KBS[,SEEKMS].
+   The menu at 300 KB/s and a 1 s seek, by hode_mon's virtual clock:
+
+   +----------------------------------------+------------------------+
+   | Step                                   | Time                   |
+   +========================================+========================+
+   | the title's data, after the samples    | 1.16 s, the seek       |
+   |                                        | included               |
+   | _menuBuffer1 whole, Assign Player's    | 99 title frames, 3 s   |
+   | both whole, Options'                   | 243 title frames, 7 s  |
+   | Options at once on the title           | a wait of 7.3 s        |
+   +----------------------------------------+------------------------+
+
+   In Kronos, hode_sat's samples take 3.7 s, the title shows 5.2 s after
+   the program starts, Assign Player chosen 1.8 s after the title waits
+   1.4 s, and Options 5 s after it waits for nothing.
+
+6.  The Menu on the Saturn
+
+   sat_main.cpp runs it as main.cpp does: the menu, then the levels
+   from the current player's level and checkpoint, setup.cfg saved after
+   each. Exit Game on the title shows the title again; Yes on the exit
+   screen in a level returns to the menu, after Resource::
+   unloadLevelData() has freed the level's data for the menu's - its
+   sounds go when the menu's are read. Upstream returned to the menu
+   only on the PSX. A replay on the disc (saturn_engine.txt 7) skips
+   the menu.
+
+   setup.cfg - the four players, their progress and options - is kept
+   in the backup RAM (saturn_engine.txt 4.1), saved also when the
+   title's menu is left and at each new checkpoint. X, the pause menu's
+   button, does nothing in the title's menu (saturn_engine.txt 5).
+
+   Without HOD.PAF on the disc the options menu shows nothing: each of
+   its screens is drawn when the video that leads to it ends, and four
+   of its 19 have no picture in SETUP.DAT but the video's frames. Start
+   leaves it. The PC with disable_paf is the same.
+
+7.  Open Questions
+
+   o  The options menu without cutscenes, or with them on the disc
+      (overview.txt 7).
+   o  Whether the title's sounds should wait for their lists rather than
+      be skipped, the first seconds of the title on the Saturn.
+   o  A level's opening cutscene comes between its loading and its
+      start screens' reads (Game::mainLoop()): with HOD.PAF on the
+      disc, the session would end before it.

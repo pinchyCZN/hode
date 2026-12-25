@@ -1,0 +1,154 @@
+SATURN HODE                                                    Port Note
+
+
+                              THE MEMORY BOX
+
+
+Abstract
+
+   Every allocation the engine makes comes from pools the size of the
+   Saturn's RAM, so the PC build cannot use memory the console does not
+   have. This note says what the pools are, where an allocation goes,
+   what stays outside them, and what happens when one is full.
+   The figures are measurements.txt 10.
+
+Table of Contents
+
+   1. The Box
+   2. The Pools
+   3. Where an Allocation Goes
+   4. Outside the Box
+   5. When It Is Full
+   6. Open Questions
+
+1.  The Box
+
+   src/arena.cpp is the engine's only allocator. intern.h, which every
+   engine file includes, maps malloc, calloc, realloc, strdup and free
+   onto it, and the objects that start zeroed (changes.txt 2) take their
+   memory from it too. A platform file whose memory is not the game's -
+   system_sdl2.cpp's window and scaler buffers - defines ARENA_NO_HOOKS
+   and uses the PC's heap.
+
+   Each pool is one fixed region of blocks laid end to end, each led by
+   a 16-byte header. Free blocks are kept in address order and the first
+   that fits is taken; a freed block merges with free neighbours. So the
+   box counts what a Saturn allocator really costs - headers, alignment
+   to 16 bytes, and fragmentation - not just the bytes asked for, and
+   the same run lays memory out the same way every time.
+
+   On the PC each pool is reserved at a fixed address
+   (src/win32/arena_win32.cpp), so the engine's heap is at the same
+   addresses every run, as a Saturn's is; Windows places its own heap
+   anew each run whatever the link settings.
+
+2.  The Pools
+
+   +-------+------------------+---------+------------------+---------------+
+   | Pool  | Saturn           | Size    | Saturn address   | PC address    |
+   +=======+==================+=========+==================+===============+
+   | high  | high work RAM    | 608 KB  | after the        | 0x26000000    |
+   |       |                  |         | program          |               |
+   | low   | low work RAM     | 1024 KB | 0x00200000       | 0x20200000    |
+   | cart  | 4 MB RAM cart    | 4096 KB | 0x02400000       | 0x42400000    |
+   +-------+------------------+---------+------------------+---------------+
+
+   High work RAM's 1 MB also holds the boot ROM's first 16 KB, the
+   program, the C library's heap and the stack; 416 KB is kept back for
+   them, so the box holds 5728 KB in all. hode_sat links to leave 613 KB
+   between them (saturn_engine.txt 2), and the high pool is the same on
+   the PC so that both builds run in the same box. The Saturn reaches
+   the cartridge through the cache, 0x02400000 rather than 0x22400000:
+   only the CPU writes it. Sound RAM, 512 KB, is the sound chip's and
+   is modelled as a cache instead (residency.txt 3); the two video RAMs
+   are not modelled yet.
+
+3.  Where an Allocation Goes
+
+   A request of 16 KB or more tries the cartridge, then low work RAM,
+   then high; a smaller one tries high, then low, then the cartridge.
+   Small allocations are the engine's working state, which the CPU
+   touches every frame and which belongs in the fastest RAM; large ones
+   are level data, read in place or copied from. The rule is one
+   function, boxAlloc() in arena.cpp, so a better one is a local change.
+
+4.  Outside the Box
+
+   Outside, being the PC's own: the File and FileSystem objects, made
+   with the C++ library's new, and whatever the C library and SDL
+   allocate for themselves. A Saturn build replaces both. An
+   ArenaOutside scope takes memory from the PC's heap and counts it
+   apart, for what the engine allocates that a Saturn would not hold;
+   nothing uses one now. Samples are in the box, converted
+   (samples.txt).
+
+5.  When It Is Full
+
+   hode_pc treats a request the box cannot serve as the Saturn would: a
+   fatal error, whose message gives the request and each pool's use,
+   peak and largest free block. A recording in progress is lost.
+
+   With when_full=continue under [memory] in hode.ini, hode_pc serves
+   such a request from the PC's heap instead and plays on: the first
+   time it warns with each pool's use, after that one line a request,
+   and at exit how many there were and the most taken at once. It is
+   for playing past a level that does not fit yet; stop, the default,
+   is the Saturn's behaviour.
+
+   hode_mon with --arena serves such a request from the PC's heap
+   instead, and counts it, so a run goes on to show how far over it
+   goes; --arena-shift=HEX moves the pools, to try a run at other
+   addresses. tools/mon_sweep.py replays every recording inside the box
+   (measurements.txt 10).
+
+   With every sample in it - at 11 kHz, pwr1's 30 largest at 5.5 kHz -
+   every level fits: at its worst pwr1 keeps 314 KB of the box, lar1
+   578 KB and rock 697 KB, the rest 868 KB or more (measurements.txt
+   10). A cutscene streams from the disc 2 KB at a time; what it holds
+   is its player's buffers - four 64 KB picture pages, 257 KB, 256 KB to
+   reassemble the picture, 7 KB for the sound's blocks, the sound
+   decoded ahead, up to 181 KB, and the file's frame tables, 2 to 205 KB
+   - on top of the level's, and only while it plays: a level's screen
+   scripts preload its next cutscene ahead of it, and upstream took the
+   buffers then, but they are taken as it starts (changes.txt 3).
+
+   Each level's opening cutscene, played at checkpoint 0 once the
+   level is loaded (hode_mon --level=L --checkpoint=0 --frames=50
+   --preload=pcm --evict --arena --cutscenes): the box's peak without
+   it and with it, KB, and the room left of 5728.
+
+   +-------+----------+---------+---------+-----------+
+   | Level | Cutscene | Without | With it | Room left |
+   +=======+==========+=========+=========+===========+
+   | rock  |        0 |    3999 |    4369 |      1359 |
+   | fort  |        2 |    2772 |    2841 |      2887 |
+   | pwr1  |        4 |    5377 |    5295 |       433 |
+   | isld  |        5 |    4319 |    4740 |       988 |
+   | lava  |        6 |    3678 |    4036 |      1692 |
+   | pwr2  |        8 |    3746 |    4203 |      1525 |
+   | lar1  |       10 |    4965 |    5291 |       437 |
+   | lar2  |       14 |    3704 |    4001 |      1727 |
+   | dark  |       19 |    2356 |    2566 |      3162 |
+   +-------+----------+---------+---------+-----------+
+
+   Every one fits, with no request refused. A level's peak without it
+   comes as it loads, before the cutscene, so the cutscene adds less
+   than its own size, and pwr1's peak is its loading's, 5377 KB. Of the
+   cutscenes played during play, the recordings made with cutscenes on
+   (recording.txt 1.4) reach 1, 2, 3, 4 and Andy's falls, 22 to 24, all
+   within the box; the tightest, pwr1 from checkpoint 0, peaks at
+   5412 KB in it.
+
+6.  Open Questions
+
+   o  How the reserve grows with hode_sat: 42 KB is spare
+      (saturn_engine.txt 2); every KB more is a KB of the high pool,
+      and the high pool could grow into what is spare.
+   o  The placement rule answers capacity, not speed: low work RAM goes
+      unused by every level's play, and nothing yet asks which data the
+      CPU reads often enough to want high work RAM.
+   o  Cutscenes 5 to 21 played during play, which no recording made
+      with cutscenes on reaches.
+   o  The x64 PC build runs in the same box with 8-byte pointers, so it
+      needs more of it than a Saturn would; only the Win32 builds
+      measure the Saturn.

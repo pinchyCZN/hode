@@ -1,0 +1,300 @@
+SATURN HODE                                                    Port Note
+
+
+                     WHAT THIS PORT CHANGES IN THE ENGINE
+
+
+Abstract
+
+   src/ is this port's engine: hode 0.2.9g, changed in place to behave
+   as the Saturn build must. The PC build runs those changes too, so
+   it can be measured and debugged under the Saturn's rules. This note
+   lists every change to the upstream files and why. Only measurement
+   hooks stay behind a define.
+
+Table of Contents
+
+   1. Rules
+   2. Every Run Starts Fresh
+   3. Loading and Memory
+   4. Sound
+   5. Input and Screens
+   6. Recording
+   7. Measurement Hooks
+   8. Open Questions
+
+1.  Rules
+
+   A change is made in place, without a define, and with a comment at
+   the edit saying why. A define is kept only where hode_mon must
+   measure upstream's way and the port's way side by side (section 7);
+   there, the port's way is the default. The platform layers -
+   src/win32/, src/mon/, src/saturn/ - hold what is truly per platform:
+   the System and FileSystem, hode.ini, recording to a file.
+
+2.  Every Run Starts Fresh
+
+   A run of a level, Game::mainLoop(), starts from the state a new Game
+   has, however the previous run ended: finished, or cut short by
+   next_checkpoint (section 5). A recording of a run then replays
+   exactly whether it was the first run of the session or the tenth.
+   Upstream set this state once, so a run inherited the last one's
+   objects, pointers into its wiped tables, and its timing; the next
+   run crashed, or played differently.
+
+   +----------------------------+-----------------------------------------+
+   | Change                     | Where                                   |
+   +============================+=========================================+
+   | Level state reset per run  | Game::resetLevelState(), from the       |
+   |                            | constructor and mainLoop()              |
+   | Mixer tick counter and     | game.cpp: were function statics, now    |
+   | Andy's previous area flags | Game::_snd_mixTicks, _prevAndyFlags0    |
+   | lar1 and lar2 gate, switch | level7_lar1.cpp, level8_lar2.cpp:       |
+   | and mask tables            | restored as shipped at level creation   |
+   | Engine objects start       | ZeroedNew in intern.h: Game, Resource,  |
+   | zeroed                     | Video, PafPlayer, Level, Menu           |
+   | The screen mask is empty   | Game::screenMaskAt() for every read;    |
+   | outside the level          | updateScreenMaskBuffer() writes nothing |
+   |                            | there                                   |
+   +----------------------------+-----------------------------------------+
+
+   The objects start zeroed, as the original game's static data did,
+   because upstream leaves members unset that play reads: the plasma
+   cannon's point table, Game::_plasmaCannonPosY, is read before it is
+   written, so the game depended on what the heap held, and a Debug
+   build played differently from a Release one.
+
+   That zeroing holds on the PC only. GCC removes ZeroedNew's memset
+   in the Saturn build: inlined into the new-expression, it is a store
+   to the object before its constructor runs, which lifetime
+   dead-store elimination (-flifetime-dse, on by default) counts as
+   dead. A Saturn object starts with whatever its memory held - after
+   a reset, the previous run's bytes, as the 4 MB cartridge keeps its
+   RAM. A member is therefore set by its constructor or before it is
+   read: Resource::_pcm8Index and _pcm8Count are, as a stale index
+   was freed by openPcm8() after a reset. Every recording, the demo
+   and the menu, replayed with the objects filled with DBH and with
+   55H (hode_mon --new-fill), play as zero-filled, the Saturn's .S8
+   files in the data or not.
+
+   The screen mask, Game::_screenMaskBuffer, covers the level and
+   nothing beyond it. An object falling out of the bottom of the level
+   - a monster dropped into a pit - asks for cells past its end, and
+   upstream read the Game members that follow: the declared objects,
+   whose pointers into Resource were taken as wall and floor bits. Play
+   then depended on where the heap put Resource, and changed from one
+   run to the next. Outside the level reads as empty space, and an
+   update there is dropped.
+
+3.  Loading and Memory
+
+   +----------------------------+-----------------------------------------+
+   | Change                     | Where                                   |
+   +============================+=========================================+
+   | A level loads no screen    | resource.cpp: g_preloadLvlBackground-   |
+   | backgrounds at its start;  | Data false, each loads when Andy        |
+   | it does load every sample  | reaches the screen; g_preloadSssPcm     |
+   |                            | true, as residency.txt 3 keeps them     |
+   | Backgrounds follow Andy:   | game.cpp: evictLvlBackgroundData(),     |
+   | his screen and its         | g_evictLvlBackgroundData, true          |
+   | neighbours (residency.txt  |                                         |
+   | 2)                         |                                         |
+   | All 8 background objects   | Resource::                              |
+   | freed with a screen        | unloadLvlScreenBackgroundData()         |
+   | A level's monster data     | Resource::unloadMstData(): each walk    |
+   | freed whole: upstream      | node's two tables, each monster area's  |
+   | leaked some at every load, | actions                                 |
+   | 1.4 MB by the end of the   |                                         |
+   | game played through by     |                                         |
+   | next_checkpoint            |                                         |
+   | The level's background     | resource.cpp: loadLvlData() into        |
+   | table read once, not two   | Resource::_lvlBackgroundsTable, which   |
+   | seeks away each load       | loadLvlScreenBackgroundData() reads     |
+   | The screens the next       | game.cpp: prefetchLvlBackgroundData();  |
+   | change would load hinted   | Resource::prefetchLvlScreenBackground-  |
+   | for reading ahead          | Data(); fs.h FileSystem::prefetch(),    |
+   | (saturn_engine.txt 9)      | which does nothing but on the Saturn    |
+   | The menu's data read in    | menu.cpp: Menu::loadData() in parts,    |
+   | parts: the title's first,  | pumpData(), requireData(); resource.cpp |
+   | the rest while the title   | readDatMenuBuffer(),                    |
+   | plays (menu.txt 3)         | pumpDatMenuBuffers(); fs.h readable()   |
+   | Version 10's _menuBuffer0  | Resource::loadDatMenuBuffers()          |
+   | read at its own size, not  |                                         |
+   | 956 KB past it             |                                         |
+   | A wait on loading shown as | System::showLoading(); Resource::       |
+   | one percentage, a level's  | beginLoading(), growLoading(),          |
+   | and the title's            | endLoading(); fileio.cpp                |
+   | (menu.txt 4)               | g_fileReadHook; Game::mainLoop()        |
+   | A level's background table | Resource::loadLvlData()                 |
+   | read before its sprites,   |                                         |
+   | to size its loading        |                                         |
+   | The PC finds the Saturn's  | fs_posix.cpp _suffixes                  |
+   | .S8 samples in its data    |                                         |
+   | path                       |                                         |
+   | A level's data freed for   | Resource::unloadLevelData(), called by  |
+   | a return to the menu       | the Saturn's sat_main.cpp               |
+   | The sample converter's     | Resource::loadSssPcm(): from the heap   |
+   | stride buffer not a static | while it converts                       |
+   | Of SETUP.DAT's loading     | Resource::loadSetupDat(): the font      |
+   | part, 57 KB, only the      | allocated first, the part read into a   |
+   | loading image kept, 6 KB;  | buffer that is freed once the font and  |
+   | the animation never played | the image are copied out                |
+   | not kept                   |                                         |
+   | Every allocation in the    | arena.cpp; malloc and the rest mapped   |
+   | memory box, the Saturn's   | onto it in intern.h, ZeroedNew too;     |
+   | RAM                        | main.cpp arena_init()                   |
+   +----------------------------+-----------------------------------------+
+
+   Upstream PC loaded and decompressed every background and sample at
+   the start and freed nothing until the level ended; hode_mon still
+   measures that way by default (hode_mon.txt 3). Samples cannot follow
+   the screens through the PC data's own per-screen preload lists:
+   they load almost none, and the game plays silent.
+
+   The memory box is arena.txt. hode_pc runs in it and stops with a
+   fatal error if it is full, or with hode.ini [memory]
+   when_full=continue takes the memory from the PC and warns
+   (arena_setFail(), main.cpp); hode_mon runs in it with --arena.
+
+   PafPlayer::preload() loads nothing: PafPlayer::play() loads the
+   cutscene (PafPlayer::load()) and frees it when it ends. Levels
+   preload from their screen scripts, ahead of playing; upstream read
+   the cutscene's header and took its buffers then, 650 KB to 1 MB held
+   through the play in between, and allocated them again at each
+   preload, losing the last set, so a level played back and forth past
+   such a screen ran out of memory. The header's read, a seek, is so at
+   the cutscene's start and not during play. The file's table of the
+   cutscenes' offsets, 200 bytes, is read once, as the player opens the
+   file; upstream read a cutscene's offset from it at each load, a seek
+   to the file's start before the seek to the cutscene
+   (saturn_engine.txt 8).
+
+4.  Sound
+
+   +----------------------------+-----------------------------------------+
+   | Change                     | Where                                   |
+   +============================+=========================================+
+   | Samples converted as they  | pcm8.cpp; Resource::loadSssPcm(),       |
+   | load: 8-bit, 11 kHz unless | SssPcm (samples.txt)                    |
+   | kept at 22 or 5.5 kHz      |                                         |
+   | A sound's place is a count | SssObject::currentPcmPos, kNoPcmPos;    |
+   | of upstream's words, not a | sound.cpp                               |
+   | pointer                    |                                         |
+   | The mixer plays the        | mixer.cpp, pcm8Sample()                 |
+   | converted form             |                                         |
+   | A sound set's samples read | Resource::openPcm8(), findPcm8(),       |
+   | converted from its .S8     | loadSssPcm(); pcm8.h kPcm8File*         |
+   | file when there is one     | (samples.txt 2)                         |
+   | A platform whose sound     | Mixer::_voices, mix() (saturn_engine.txt|
+   | chip mixes takes the queue | 8)                                      |
+   +----------------------------+-----------------------------------------+
+
+   Upstream kept every sample decoded to 16 bits at 22 kHz, two to four
+   times the converted size. A sound's place stays in upstream's units
+   because its scripts seek in them, so the game plays the same
+   whatever form a sample takes.
+
+   During a level, sound is mixed exactly one 80 ms frame per game
+   frame, from the main loop, starting from an empty buffer and the
+   mixer's tick phase at 0 (residency.txt 4). The sound scripts draw on
+   the game's random generator, so mixing at the audio device's own
+   pace, as upstream did, made the game depend on timing. The PC build
+   queues each frame's mix for its audio thread (system_sdl2.cpp
+   sdl2_frameAudioBegin/Tick/End, driven by src/win32/rec_pc.cpp);
+   hode_mon mixes it in place.
+
+   A saved game's volume is set only from the menu's sound screen.
+   Upstream's Game::saveSetupCfg() also saved the volume playing at the
+   end of a run, which a death fades toward 0; a run ended during the
+   fade - next_checkpoint pressed while Andy dies - saved the faded
+   value, every screen after reloads the saved one
+   (Game::resetDisplay()), and the game went quieter with each such run
+   until it was silent.
+
+5.  Input and Screens
+
+   +----------------------------+-----------------------------------------+
+   | Change                     | Where                                   |
+   +============================+=========================================+
+   | Any fresh press of a       | PlayerInput::freshPress (system.h),     |
+   | mapped key or button skips | set by the platform, read by            |
+   | a cutscene; a key held     | PafPlayer::mainLoop()                   |
+   | into it does not           |                                         |
+   | next_checkpoint ends the   | PlayerInput::nextCheckpoint; mainLoop() |
+   | run; the next starts fresh | sets Game::_warp, main.cpp starts it    |
+   | at the next checkpoint, or |                                         |
+   | the next level             |                                         |
+   | A jump to any level and    | PlayerInput::warpTo, warpLevel,         |
+   | checkpoint ends the run    | warpCheckpoint; mainLoop() sets         |
+   | the same way (the Saturn's | Game::_warp                             |
+   | pause menu)                |                                         |
+   | The exit screen starts on  | Game::displayHintScreen()               |
+   | No, and Esc closes it      |                                         |
+   | hode.ini [start] picks the | main.cpp; --level and --checkpoint win  |
+   | level and checkpoint to    | (recording.txt 1.2)                     |
+   | start at                   |                                         |
+   | The wave written, and the  | Game::transformShadowLayer(),           |
+   | shadow read and written,   | Video::applyShadowColors(): a word of   |
+   | four pixels a 32-bit load  | four, packed by video.h pixels4() and   |
+   | or store, the same pixels  | pixelOf4() in either byte order; a      |
+   | (saturn_engine.txt 8)      | shadow not word aligned as upstream     |
+   | The wave unclamped where   | Game::loadTransformLayerData() measures |
+   | no offset can pass the     | Video::_transformShadowSafeWidth;       |
+   | row's end                  | transformShadowLayer() clamps past it   |
+   | The shadow's positions in  | Game::decodeShadowScreenMask() writes   |
+   | the CPU's byte order, read | them by video.h writeNative16();        |
+   | with no swap               | Video::applyShadowColors() reads them   |
+   |                            | as native 16-bit words                  |
+   | A cutscene's blocks copied | paf.cpp pafCopy4(), pafCopy4x4h(),      |
+   | a row a move, its masks    | pafCopy4x4v(), pafCopySrcMask(),        |
+   | tested by constants, the   | pafCopyColorMask()                      |
+   | same pictures              | (saturn_engine.txt 8)                   |
+   | A cutscene's sound at full | paf.cpp decodeAudioFrame2205()          |
+   | volume taken as it is, and |                                         |
+   | scaled with no signed      |                                         |
+   | shift, the same samples    |                                         |
+   | A cutscene's blocks read   | PafPlayer::mainLoop()                   |
+   | straight to their place    |                                         |
+   | A cutscene's sound blocks  | PafPlayer::audioBlockPtr(),             |
+   | kept only until decoded,   | decodeAudioFrame()                      |
+   | 7 KB, not 128 KB           |                                         |
+   | A cutscene loaded as it    | PafPlayer::preload(), load(), play()    |
+   | plays, not when preloaded  | (section 3)                             |
+   | The cutscenes' offsets     | PafPlayer::PafPlayer(), load()          |
+   | read once, not at each     | (section 3)                             |
+   | load                       |                                         |
+   +----------------------------+-----------------------------------------+
+
+   A checkpoint counts only below both SETUP.DAT's count and the
+   level's own table (src/checkpoints.h).
+
+6.  Recording
+
+   Game::mainLoop() calls rec_levelStart(), rec_frame() and
+   rec_levelEnd() (src/rec_format.h) at a level's start, each frame
+   after the keys are applied, and its end. Each platform supplies
+   them: src/win32/rec_pc.cpp writes a recording (recording.txt),
+   src/mon/mon_replay.cpp checks one, and src/saturn/sh2probe.cpp has
+   empty ones.
+
+7.  Measurement Hooks
+
+   Behind HODE_MON, compiled only into hode_mon:
+
+   o  Game::playSound() reports each sound number started
+      (src/mon/mon_residency.cpp).
+   o  The SSS sprite and MST preload groups are kept rather than
+      skipped (resource.cpp).
+   o  ZeroedNew fills the objects with hode_mon --new-fill's byte,
+      zero by default (intern.h, hode_mon.txt 3).
+
+8.  Open Questions
+
+   o  Whether the Saturn build keeps ZeroedNew working with
+      -fno-lifetime-dse, or every member of the six objects is set
+      explicitly and ZeroedNew goes. The recordings read no unset
+      member (section 2), but they cover only the play recorded.
+
+   o  The original game read the same cells past the mask, so what a
+      falling object did there was never defined; empty space is this
+      port's choice, not a recovered behaviour.

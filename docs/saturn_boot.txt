@@ -1,0 +1,305 @@
+SATURN HODE                                                    Port Note
+
+
+                    BOOTING ON THE SATURN: DISC AND SKELETON
+
+
+Abstract
+
+   hode_sat boots from a disc image of its own making, built by
+   tools/mkiso.py, and starts a skeleton program, src/saturn/, that
+   sets up the hardware the engine will need - a VDP2 bitmap and
+   palette, the pad, a timer - and measures itself. This note says how
+   the disc is laid out, what the boot ROM checks, how the program
+   starts, how the hardware is set up, how it runs in Kronos, and the
+   first timings. tools/sat_build.py builds it all.
+
+Table of Contents
+
+   1. Building and Running
+   2. The Disc
+   3. IP.BIN
+   4. The Program
+   5. The Hardware Layer
+   6. Kronos
+   7. First Timings
+   8. Open Questions
+
+1.  Building and Running
+
+      py -3.10 tools/sat_build.py skeleton                 build
+      py -3.10 tools/sat_build.py skeleton --run binary    and run it
+      py -3.10 tools/sat_build.py skeleton --run disc      boot the disc
+      py -3.10 tools/sat_build.py skeleton --run disc --gdb 43434
+      py -3.10 tools/kronos.py status         then read the counters
+
+   The build compiles src/saturn/'s skeleton with sh2eb-elf-g++ (GCC
+   16, the toolchain sh2_size.txt uses), links it with
+   src/saturn/hode_sat.ld, and writes build/sat/skeleton/:
+   hode_sat.elf, hode_sat.map, 0.BIN - the raw program - IP.BIN,
+   hode_sat.iso and hode_sat.cue. --run binary has Kronos load 0.BIN
+   straight into RAM and start it, skipping the boot ROM; --run disc
+   boots the image through the real BIOS, the test that the disc is
+   right. Both use the USA BIOS file, from
+   n:\DEV\GAMES\SATURN\Kronos\bios\. The game, built the same way
+   without "skeleton", is saturn_engine.txt.
+
+      tools\prereq.bat            what the game's build needs
+      tools\prereq.bat --build    and build hode_mon with MSBuild
+
+   tools/prereq.bat finds Python 3.10 and runs tools/prereq.py, which
+   checks each part the game's build needs at the path the build would
+   use, says for each one missing what to set, and exits 1 when a
+   required part is missing. The game data in src/ASSETS is checked by
+   file name only: every level's LVL, MST and SSS, SETUP.DAT and
+   HOD.DEM, with HOD.PAF optional; any other file there goes on the
+   disc too, and one that is a folder or not an 8.3 name stops
+   mkiso.py. hode_mon, built with MSBuild, is required: it makes the
+   disc's .S8 samples (samples.txt 2).
+
+   The paths outside the repository are environment variables, each
+   falling back to the path at the top of its script when unset:
+
+   +--------------------+-------------------+------------------------------+
+   | Variable           | Read by           | Names                        |
+   +====================+===================+==============================+
+   | HODE_SH2_TOOLCHAIN | sat_build.py,     | the SH-2 GCC folder, holding |
+   |                    | sh2_size.py,      | bin\sh2eb-elf-g++.exe        |
+   |                    | kronos.py         |                              |
+   | HODE_ORBIT_IP      | mkiso.py          | Saturn Orbit's               |
+   |                    |                   | COMMON\IP_GASM\LIB, holding  |
+   |                    |                   | SYS_SEC.O and SYS_ARE?.O     |
+   | HODE_MSBUILD       | prereq.py         | MSBuild.exe of VS 2017; else |
+   |                    |                   | vswhere's latest             |
+   | HODE_KRONOS        | sat_build.py      | kronos.exe, for --run        |
+   | HODE_BIOS          | sat_build.py      | the USA BIOS file, for --run |
+   +--------------------+-------------------+------------------------------+
+
+   A command-line switch (--toolchain, --sys-dir) still wins over its
+   variable.
+
+   The program uses no Sega library: the engine draws its own frames,
+   so what it needs of the hardware is small enough to set up
+   directly, from Sega's manuals and Kronos's model of the chips.
+
+2.  The Disc
+
+   One Mode 1 data track, 2048-byte sectors, ISO 9660 level 1, every
+   file in the root directory under an 8.3 name; the game's own files
+   already have such names.
+
+   +-----------+-----------------------------------------------------+
+   | Sector    | Holds                                               |
+   +===========+=====================================================+
+   | 0-15      | the system area: IP.BIN (section 3), zero padded    |
+   | 16        | the primary volume descriptor                       |
+   | 17        | the descriptor set terminator                       |
+   | 18, 19    | the path table, little- and big-endian              |
+   | 20 on     | the root directory, then each file from a sector    |
+   |           | boundary, in name order                             |
+   +-----------+-----------------------------------------------------+
+
+   The boot ROM loads the first file of the root directory, the record
+   after "." and "..", as the first program. Records are in name order,
+   so the program is 0.BIN, which sorts before any other name.
+
+   The boot ROM does not boot a disc whose volume descriptor names no
+   copyright, abstract and bibliographic files, as Sega's disc format
+   asks: in Kronos with the real BIOS it falls back to the CD player.
+   mkiso.py writes CPY.TXT, ABS.TXT and BIB.TXT, each one line, unless
+   given, and names them. It also pads the image to 1024 sectors, 2
+   MB; how small a disc the boot ROM takes is untested. The .cue
+   beside the image describes the one track for tools that want one.
+
+3.  IP.BIN
+
+   IP.BIN is the first 4 KB of the system area; the boot ROM reads it
+   to 06002000H and checks it before running any of it.
+
+   +----------+-------+------------------------------------------------+
+   | Offset   | Size  | What                                           |
+   +==========+=======+================================================+
+   | 000H     | 100H  | the system ID: hardware ID "SEGA SEGASATURN",  |
+   |          |       | maker, product, version, date, device, area    |
+   |          |       | symbols, peripherals, title; IP size (E0H),    |
+   |          |       | stacks (E8H, ECH, 0 for the defaults), 1st     |
+   |          |       | read address (F0H) and size (F4H)              |
+   | 100H     | D00H  | the security code: Sega's, shows the logo;     |
+   |          |       | checked byte for byte                          |
+   | E00H     | 20H   | one area code per area symbol, in the same     |
+   |          | each  | order                                          |
+   | after    | 0CH   | the initial program: jumps to the 1st read     |
+   |          |       | address                                        |
+   +----------+-------+------------------------------------------------+
+
+   The security code and the area codes are Sega's and are not kept in
+   this repository: mkiso.py reads them from Saturn Orbit's
+   COMMON/IP_GASM/LIB/SYS_SEC.O and SYS_ARE?.O, Hitachi COFF objects,
+   as the one section of 0xD00 or 0x20 bytes in each. They are the
+   same bytes as in the IP.BIN of another working Saturn build.
+
+   The boot ROM loads the first program at the 1st read address,
+   06004000H, but does not start it: it runs the area codes from
+   06002E00H on, and they run into the initial program after them
+   (ST-040-R4 4.6, 4.7). Sega's SYS_INIT is that program for its
+   libraries; ours is four instructions:
+
+      mov.l  @(1,pc),r0     D001
+      jmp    @r0            402B
+      nop                   0009    delay slot
+      nop                   0009    aligns the literal
+      .long  06004000H
+
+   The area symbols are JTUE, every region. A console boots the disc
+   if its own region is among them; Kronos's must be set to the BIOS's
+   (section 6).
+
+4.  The Program
+
+   +-----------------------+----------------------------------------+
+   | High work RAM         | Holds                                  |
+   +=======================+========================================+
+   | 06000000H-06003FFFH   | the boot ROM's: vectors, work area,    |
+   |                       | stacks, IP.BIN                         |
+   | 06004000H on          | .text (crt0.s first), .rodata,         |
+   |                       | .init_array, .data, .bss               |
+   | then                  | the C library's heap, 16 KB; then the  |
+   |                       | memory box's high pool (the game)      |
+   | 060F8000H-06100000H   | the stack, 32 KB, from the top down    |
+   +-----------------------+----------------------------------------+
+
+   crt0.s masks every interrupt, purges the cache and turns it on,
+   sets the stack, clears .bss and calls satStart() (sat_start.cpp),
+   which runs the static constructors of .init_array and then
+   satMain(), which does not return. Without the cache every
+   instruction is fetched from RAM; turning it on made the skeleton's
+   byte drawing 15 percent faster under --binary, which starts the
+   program without the boot ROM. The skeleton and the game share
+   hode_sat.ld.
+
+   g_satStatus is a block of counters the program keeps in RAM, read
+   by tools/kronos.py through the symbol: frames, frames a second, and
+   the time of each step of a frame. New counters go at its end.
+
+5.  The Hardware Layer
+
+   src/saturn/sat_hw.cpp, with the registers in sat_regs.h.
+
+   Video: VDP1 is idle - an end command first in its table, plotting
+   off, every sprite priority 0 so its framebuffer is hidden. VDP2
+   shows NBG0 alone, 320x224 non-interlaced:
+
+   +----------+---------------------------------------------------+
+   | Register | Set to                                            |
+   +==========+===================================================+
+   | RAMCTL   | 0: color RAM mode 0, 1024 RGB555 colors           |
+   | CYCA0    | 4444FFFFH: NBG0 reads bank A0 on 4 of 8 cycles    |
+   | CHCTLA   | 0012H: NBG0 a 512x256 bitmap of 256 colors        |
+   | MPOFN    | 0: the bitmap at VRAM 0                           |
+   | ZMXIN0,  | 1: one bitmap pixel a screen pixel                |
+   | ZMYIN0   |                                                   |
+   | PRINA    | 7: NBG0's priority; 0 would hide it               |
+   | BKTA     | the back screen's color, black, at VRAM 7FFFEH    |
+   | BGON     | 0101H: NBG0 on, color 0 opaque                    |
+   | TVMD     | 8000H: display on, 320x224, set last              |
+   +----------+---------------------------------------------------+
+
+   A frame is a rectangle copied into the bitmap, whose rows are 512
+   bytes apart; the engine's 256x192 frame sits at 32, 16. The palette
+   is 256 entries of color RAM.
+
+   Pad: one SMPC INTBACK a frame for peripheral data only (ST-169-R1):
+   IREG0 00H, IREG1 08H, IREG2 F0H. A pad directly on port 1 answers
+   F1H, 02H and its two bytes of buttons, each 0 when held. Held
+   through the stub (section 6), Right, Down and A read A400H.
+
+   Time: the SH-2's free-running timer at its clock / 32, 838957 Hz in
+   the 320-pixel modes, or / 128, 209739 Hz, as the game runs it;
+   satTicks() extends its 16 bits to 32, so it must be read at least
+   every 78 ms or 312 ms. It reads the high byte, the low, and the high
+   again, until the two highs agree: the SH-2 latches the low byte when
+   the high is read, but Kronos does not, and a carry between the two
+   reads gave a count 256 low, which the extension took for a wrap.
+
+   Video RAM holds two bitmaps, pages of 128 KB at 0 and 20000H:
+   satCopyRect() and satFillRect() write the draw page, satShowPage()
+   points NBG0 at one (MPOFN). The skeleton uses page 0 alone.
+
+6.  Kronos
+
+   Kronos is started with -b and the USA BIOS file - its saved
+   settings may name no BIOS, and it then stops on an error dialog
+   before the emulation starts - and with --region U. On Auto its
+   console takes the disc's first area symbol, J, and the USA BIOS
+   does not boot a Japanese console: it falls back to the CD player.
+
+   --gdb=PORT starts the GDB stub (ctrl/src/gdb/stub.c), which forces
+   the SH-2 debug interpreter; Kronos still kept real time with the
+   skeleton. The stub halts the emulation when a debugger connects,
+   accepts connections only at a frame boundary, and sends its stop
+   reply first, waiting for an acknowledgement: a client must open
+   with '+', as GDB does. It reads memory as DMA does, so the SH-2's
+   own registers (0xFFFFFE00 on) read 0.
+
+   The stub's monitor commands, which tools/kronos.py sends by name:
+
+   +-------------+-----------------------------------------------------+
+   | Command     | Does                                                |
+   +=============+=====================================================+
+   | frames N    | at the next continue, runs N frames and stops at    |
+   |             | the end of the last                                 |
+   | frame       | the frames ended since the stub started             |
+   | input B+B   | holds pad 1's buttons - up down left right start a  |
+   |             | b c x y z l r - until the next input; none lets go. |
+   |             | A key pressed on the PC changes its own button      |
+   | save FILE   | a save state, at a frame end                        |
+   | load FILE   | loads one, at a frame end                           |
+   | reset       | as Emulation > Reset, then the --binary program     |
+   |             | again                                               |
+   | shot FILE   | Kronos's picture, at the window's size, to an image |
+   | quit        | closes Kronos                                       |
+   | cpus        | both SH-2s' PC, PR, SR and cycles                   |
+   +-------------+-----------------------------------------------------+
+
+   save, load, reset and shot need the target halted between two
+   frames - a connection, Ctrl-C or the end of frames N - and not at a
+   breakpoint inside one; kronos.py runs one frame first when it is.
+   The emulation runs on the Qt thread, so the stub does too: reset,
+   shot and quit are answered by the Qt port through a hook
+   (GdbStubSetMonitorHook, UIYabause::gdbMonitor). kronos.py's vshot
+   decodes NBG0's bitmap from VRAM through the palette itself, what
+   sat_hw.cpp sets up, without Kronos's renderer. VDP2's registers read
+   back 0, so the page it decodes is the one the program notes it
+   shows, g_satShownPage (sat_hw.cpp).
+
+   A test is a list of commands on one connection, as frames make it
+   repeatable:
+
+      py -3.10 tools/kronos.py "input right" "frames 30" "shot a.png"
+
+7.  First Timings
+
+   The skeleton's frame, in Kronos, from the timer:
+
+   +-------------------------------------------+---------+
+   | Step                                      | ms      |
+   +===========================================+=========+
+   | 48 KB into RAM, 32-bit stores             |     2.3 |
+   | a 256x192 pattern, one byte at a time     |    20.4 |
+   | 256x192 into VDP2 VRAM, 32-bit stores     |     4.5 |
+   +-------------------------------------------+---------+
+
+   A frame of the game at 60 Hz is 16.7 ms, at its own 12.5 frames a
+   second 80 ms. Byte stores cost about four times what 32-bit ones
+   do, and the copy to video RAM about twice a copy to RAM. These are
+   Kronos's model of the SH-2 and its buses; real hardware is to be
+   measured.
+
+8.  Open Questions
+
+   o  How close Kronos's SH-2 timing is to the hardware's, for these
+      figures and the engine's.
+   o  How small a disc the boot ROM accepts, and whether it reads the
+      abstract and bibliographic files or only wants them named.
+   o  Whether the frame goes to video RAM by the CPU, as now, or by
+      SCU DMA while the CPU works on.

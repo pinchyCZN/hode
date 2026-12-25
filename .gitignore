@@ -1,0 +1,24 @@
+# Game data: copyrighted, ~490 MB, re-extracted from the CD (docs/overview.txt 2)
+src/ASSETS/
+
+src/SDL/
+
+recordings/
+
+# Build output and IDE state
+build/
+.vs/
+*.vcxproj.user
+*.VC.db
+*.VC.opendb
+__pycache__/
+
+# Runtime files the engine writes next to itself
+setup.cfg
+hode.ini
+
+# The journey (CLAUDE.md rule 10.2)
+notes/
+
+# Local Claude Code overrides
+.claude/settings.local.json

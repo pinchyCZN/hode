@@ -1,0 +1,173 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Project DefaultTargets="Build" ToolsVersion="15.0" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <ItemGroup Label="ProjectConfigurations">
+    <ProjectConfiguration Include="Debug|Win32">
+      <Configuration>Debug</Configuration>
+      <Platform>Win32</Platform>
+    </ProjectConfiguration>
+    <ProjectConfiguration Include="Release|Win32">
+      <Configuration>Release</Configuration>
+      <Platform>Win32</Platform>
+    </ProjectConfiguration>
+    <ProjectConfiguration Include="Debug|x64">
+      <Configuration>Debug</Configuration>
+      <Platform>x64</Platform>
+    </ProjectConfiguration>
+    <ProjectConfiguration Include="Release|x64">
+      <Configuration>Release</Configuration>
+      <Platform>x64</Platform>
+    </ProjectConfiguration>
+  </ItemGroup>
+  <PropertyGroup Label="Globals">
+    <VCProjectVersion>15.0</VCProjectVersion>
+    <ProjectGuid>{6B1F3A52-8E0C-4C7D-9A21-5D3E0F4B7C11}</ProjectGuid>
+    <RootNamespace>hode_pc</RootNamespace>
+    <WindowsTargetPlatformVersion>10.0.17134.0</WindowsTargetPlatformVersion>
+  </PropertyGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.Default.props" />
+  <PropertyGroup Label="Configuration">
+    <ConfigurationType>Application</ConfigurationType>
+    <PlatformToolset>v141</PlatformToolset>
+    <CharacterSet>MultiByte</CharacterSet>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(Configuration)'=='Debug'" Label="Configuration">
+    <UseDebugLibraries>true</UseDebugLibraries>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(Configuration)'=='Release'" Label="Configuration">
+    <UseDebugLibraries>false</UseDebugLibraries>
+    <WholeProgramOptimization>true</WholeProgramOptimization>
+  </PropertyGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.props" />
+  <ImportGroup Label="PropertySheets">
+    <Import Project="$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props" Condition="exists('$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props')" Label="LocalAppDataPlatform" />
+  </ImportGroup>
+  <PropertyGroup>
+    <SdlArch Condition="'$(Platform)'=='Win32'">x86</SdlArch>
+    <SdlArch Condition="'$(Platform)'=='x64'">x64</SdlArch>
+    <SdlDir>$(ProjectDir)src\SDL\</SdlDir>
+    <OutDir>$(ProjectDir)build\pc\$(Platform)\$(Configuration)\</OutDir>
+    <IntDir>$(ProjectDir)build\pc\obj\$(Platform)\$(Configuration)\</IntDir>
+    <TargetName>hode</TargetName>
+    <LinkIncremental Condition="'$(Configuration)'=='Debug'">true</LinkIncremental>
+    <LinkIncremental Condition="'$(Configuration)'=='Release'">false</LinkIncremental>
+    <!-- F5 runs from the output directory (hode.ini, setup.cfg live there) against src\ASSETS -->
+    <LocalDebuggerWorkingDirectory>$(OutDir)</LocalDebuggerWorkingDirectory>
+    <LocalDebuggerCommandArguments>--datapath=$(ProjectDir)src\ASSETS --savepath=$(OutDir)</LocalDebuggerCommandArguments>
+    <LocalDebuggerEnvironment>HODE_REC_DIR=$(ProjectDir)recordings</LocalDebuggerEnvironment>
+    <DebuggerFlavor>WindowsLocalDebugger</DebuggerFlavor>
+  </PropertyGroup>
+  <ItemDefinitionGroup>
+    <ClCompile>
+      <WarningLevel>Level3</WarningLevel>
+      <SDLCheck>false</SDLCheck>
+      <ConformanceMode>false</ConformanceMode>
+      <MultiProcessorCompilation>true</MultiProcessorCompilation>
+      <AdditionalIncludeDirectories>$(ProjectDir)src\win32;$(ProjectDir)src;$(SdlDir)include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <ForcedIncludeFiles>msvc_compat.h;%(ForcedIncludeFiles)</ForcedIncludeFiles>
+      <!-- hode.ini settings and [keys]: src/win32/pc_settings.h; recording: src/win32/rec_pc.cpp -->
+      <PreprocessorDefinitions>_CRT_SECURE_NO_WARNINGS;_CRT_NONSTDC_NO_DEPRECATE;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <!-- C4244/C4267/C4305: narrowing conversions upstream relies on; C4800: int-to-bool -->
+      <DisableSpecificWarnings>4244;4267;4305;4800;%(DisableSpecificWarnings)</DisableSpecificWarnings>
+    </ClCompile>
+    <Link>
+      <SubSystem>Console</SubSystem>
+      <GenerateDebugInformation>true</GenerateDebugInformation>
+      <!-- No ASLR: code, statics and stack at the same addresses every run, so
+           the map file and the debugger's addresses hold from run to run. -->
+      <RandomizedBaseAddress>false</RandomizedBaseAddress>
+      <GenerateMapFile>true</GenerateMapFile>
+      <AdditionalLibraryDirectories>$(SdlDir)lib\$(SdlArch);%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
+      <AdditionalDependencies>SDL2.lib;SDL2main.lib;shell32.lib;%(AdditionalDependencies)</AdditionalDependencies>
+    </Link>
+    <PostBuildEvent>
+      <Command>copy /Y "$(SdlDir)lib\$(SdlArch)\SDL2.dll" "$(OutDir)" &gt;nul</Command>
+      <Message>Copying SDL2.dll ($(SdlArch))</Message>
+    </PostBuildEvent>
+  </ItemDefinitionGroup>
+  <ItemDefinitionGroup Condition="'$(Configuration)'=='Debug'">
+    <ClCompile>
+      <Optimization>Disabled</Optimization>
+      <PreprocessorDefinitions>_DEBUG;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <RuntimeLibrary>MultiThreadedDebugDLL</RuntimeLibrary>
+    </ClCompile>
+  </ItemDefinitionGroup>
+  <ItemDefinitionGroup Condition="'$(Configuration)'=='Release'">
+    <ClCompile>
+      <Optimization>MaxSpeed</Optimization>
+      <FunctionLevelLinking>true</FunctionLevelLinking>
+      <IntrinsicFunctions>true</IntrinsicFunctions>
+      <PreprocessorDefinitions>NDEBUG;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <RuntimeLibrary>MultiThreadedDLL</RuntimeLibrary>
+    </ClCompile>
+    <Link>
+      <EnableCOMDATFolding>true</EnableCOMDATFolding>
+      <OptimizeReferences>true</OptimizeReferences>
+    </Link>
+  </ItemDefinitionGroup>
+  <ItemGroup>
+    <ClCompile Include="src\andy.cpp" />
+    <ClCompile Include="src\arena.cpp" />
+    <ClCompile Include="src\benchmark.cpp" />
+    <ClCompile Include="src\fileio.cpp" />
+    <ClCompile Include="src\fs_posix.cpp" />
+    <ClCompile Include="src\game.cpp" />
+    <ClCompile Include="src\level1_rock.cpp" />
+    <ClCompile Include="src\level2_fort.cpp" />
+    <ClCompile Include="src\level3_pwr1.cpp" />
+    <ClCompile Include="src\level4_isld.cpp" />
+    <ClCompile Include="src\level5_lava.cpp" />
+    <ClCompile Include="src\level6_pwr2.cpp" />
+    <ClCompile Include="src\level7_lar1.cpp" />
+    <ClCompile Include="src\level8_lar2.cpp" />
+    <ClCompile Include="src\level9_dark.cpp" />
+    <ClCompile Include="src\lzw.cpp" />
+    <ClCompile Include="src\main.cpp" />
+    <ClCompile Include="src\mdec.cpp" />
+    <ClCompile Include="src\menu.cpp" />
+    <ClCompile Include="src\mixer.cpp" />
+    <ClCompile Include="src\monsters.cpp" />
+    <ClCompile Include="src\paf.cpp" />
+    <ClCompile Include="src\pcm8.cpp" />
+    <ClCompile Include="src\random.cpp" />
+    <ClCompile Include="src\resource.cpp" />
+    <ClCompile Include="src\scaler_xbr.cpp" />
+    <ClCompile Include="src\screenshot.cpp" />
+    <ClCompile Include="src\sound.cpp" />
+    <ClCompile Include="src\staticres.cpp" />
+    <ClCompile Include="src\system_sdl2.cpp" />
+    <ClCompile Include="src\util.cpp" />
+    <ClCompile Include="src\video.cpp" />
+    <ClCompile Include="src\win32\packcheck.cpp" />
+    <ClCompile Include="src\win32\arena_win32.cpp" />
+    <ClCompile Include="src\win32\cd_model.cpp" />
+    <ClCompile Include="src\win32\rec_pc.cpp" />
+    <ClCompile Include="src\win32\pc_settings.cpp" />
+  </ItemGroup>
+  <ItemGroup>
+    <ClInclude Include="src\defs.h" />
+    <ClInclude Include="src\fileio.h" />
+    <ClInclude Include="src\fs.h" />
+    <ClInclude Include="src\game.h" />
+    <ClInclude Include="src\intern.h" />
+    <ClInclude Include="src\level.h" />
+    <ClInclude Include="src\lzw.h" />
+    <ClInclude Include="src\mdec.h" />
+    <ClInclude Include="src\mdec_coeffs.h" />
+    <ClInclude Include="src\menu.h" />
+    <ClInclude Include="src\mixer.h" />
+    <ClInclude Include="src\paf.h" />
+    <ClInclude Include="src\random.h" />
+    <ClInclude Include="src\resource.h" />
+    <ClInclude Include="src\scaler.h" />
+    <ClInclude Include="src\screenshot.h" />
+    <ClInclude Include="src\system.h" />
+    <ClInclude Include="src\util.h" />
+    <ClInclude Include="src\video.h" />
+    <ClInclude Include="src\win32\dirent.h" />
+    <ClInclude Include="src\win32\getopt.h" />
+    <ClInclude Include="src\win32\msvc_compat.h" />
+    <ClInclude Include="src\win32\sys\param.h" />
+    <ClInclude Include="src\win32\sys\unistd.h" />
+  </ItemGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
+</Project>

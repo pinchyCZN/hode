@@ -1,0 +1,126 @@
+SATURN HODE                                                    Port Note
+
+
+                       WHAT STAYS RESIDENT, AND WHEN
+
+
+Abstract
+
+   The Saturn build cannot hold a level the way upstream does - every
+   background and every sample decompressed at the start. This note
+   records how a level's data is to be kept instead: which parts stay
+   for the whole level, which follow Andy screen by screen, and how
+   samples reach the sound chip. The figures are measurements.txt.
+
+Table of Contents
+
+   1. Budgets
+   2. Backgrounds Follow Andy
+   3. Sound RAM Is a Cache
+   4. One Sound Tick per Game Frame
+   5. Open Questions
+
+1.  Budgets
+
+   The build requires the 4 MB RAM cartridge. Work RAM is then the 2 MB
+   of the console and the 4 MB of the cartridge, less the code
+   (sh2_size.txt): about 5.9 MB for data. The sound chip mixes from its
+   own 512 KB of sound RAM.
+
+   Everything but samples fits in work RAM with every sprite of the
+   level resident, provided backgrounds follow Andy (section 2): at
+   most 3.3 MB for the worst level [measurements.txt 6]. Sprites stay
+   resident for the whole level; the PC data has no per-screen sprite
+   list, and loading them per screen saves too little to be worth it.
+
+   Samples do not fit sound RAM by any per-screen rule: what a window
+   of screens can start comes to 1.6 to 4.2 MB at 8 bits
+   [measurements.txt 6]. Hence section 3.
+
+2.  Backgrounds Follow Andy
+
+   On entering a screen, it and its grid neighbours - up to four, from
+   _screensGrid - stay resident, any neighbour not yet loaded is
+   loaded, and every other screen's background is freed. Upstream
+   keeps every screen it has entered until the level ends.
+
+   This is evictLvlBackgroundData() in game.cpp, called from
+   Game::preloadLevelScreenData(), on in every build (changes.txt 3)
+   but hode_mon, which turns it on with --evict. On the Saturn the
+   neighbours' loads are the reads that must finish while Andy crosses
+   the current screen: at most 0.9 MB, about 3 s from a double-speed
+   drive [measurements.txt 6]. The screens a change after would load
+   are hinted to the file system then, to be read ahead
+   (saturn_engine.txt 9).
+
+   Freeing a screen's background is safe for every replay run so far:
+   with freed memory poisoned, each replay matched the same run without
+   eviction frame for frame [measurements.txt 8].
+
+   Resource::unloadLvlScreenBackgroundData() frees 4 of the 8 background
+   object entries the loader fills. Upstream unloads once per level, so
+   the leak is small there; under eviction it would recur on every
+   screen change, so the engine frees all 8.
+
+3.  Sound RAM Is a Cache
+
+   The level's samples are kept in the memory box (arena.txt) as 8-bit
+   PCM, mostly at 11 kHz, converted on the PC (samples.txt). The sound
+   chip plays only PCM, and samples are not compressed further. Sound
+   RAM holds only what has been copied in: a sample is copied when a
+   sound starts using it, evicting the least recently used samples not
+   in use. The sound chip mixes from sound RAM; hode_sat drives it so,
+   with no sound driver, so all 512 KB is the samples'
+   (saturn_sound.txt).
+
+   Simulated over every replay (hode_mon --sound-cache), with every
+   sample at 11 kHz, 512 KB holds the sample data playing at any one
+   time: the most is 364 KB, and 256 KB falls short [measurements.txt
+   8]. The cost is copying: up to 119 KB in the busiest single frame.
+   The peaks are long samples playing together, the longest stereo
+   ambience. On the Saturn in Kronos, the CPU copying 16 bits at a
+   time, the most one frame of rock spent copying was 73 ms
+   (saturn_sound.txt 6).
+
+   Per-screen residency in sound RAM is out even on play's evidence:
+   what is heard on one screen and its neighbours over a play-through
+   comes to 0.5 to 2.6 MB at 8 bits and 22 kHz [measurements.txt 9].
+   The cache is the design.
+
+   Keeping only the samples heard in play does not shrink the level's
+   store much: play heard 77 to 92 percent of each well-recorded
+   level's sample data [measurements.txt 9]. At 11 kHz, pwr1's 2.5 MB
+   of samples filled the box beside the rest of the level; it fits with
+   its 30 largest at 5.5 kHz (samples.txt 5).
+
+   Levels share samples byte for byte: the nine SSS files hold 2123
+   samples but only 635 distinct ones, 25 MB as 16-bit, and about 40
+   are in every level (tools/wav_dump.py). Converted once each, they
+   can be stored once on the disc; a level's RAM still holds its own
+   set.
+
+4.  One Sound Tick per Game Frame
+
+   The game's mixer advances every sound's script once per 1764 stereo
+   samples - 80 ms, one game frame - and those scripts pick sample
+   variants with the game's random generator. Upstream runs them
+   wherever the audio device's callback happens to be, so the order of
+   random draws, and with it the game, depends on audio timing.
+
+   During a level, every build therefore mixes exactly one frame of
+   sound per game frame, at the same point of the frame (changes.txt
+   4). That is what makes a recording replay exactly. The Saturn
+   build's frame-paced main loop gives it the rule for free.
+
+5.  Open Questions
+
+   o  How fast samples can be copied into sound RAM on the hardware,
+      and whether the busiest frame's copies are spread or done by DMA:
+      copying a screen's likely samples when Andy enters it would
+      smooth them.
+   o  Screens no recording has played: isld 6, 7, 17 and 19 to 22, lar1
+      11 to 13, 18, 19 and 21 to 25, lar2 10, 12, 13 and 19, and pwr1
+      28. The other
+      unplayed screens - rock 20 to 26, fort 22 and 23, lava 16 and 17,
+      pwr2 9 to 11, isld 23 and 24 - load 1 KB of graphics and are not
+      places Andy goes.

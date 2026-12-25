@@ -1,0 +1,225 @@
+SATURN HODE                                                    Port Note
+
+
+                    HEART OF DARKNESS ON THE SEGA SATURN
+
+
+Abstract
+
+   What this project ports, what it ports it to, what is on hand to do
+   it with, and what is not yet known. Evidence tags: [verified] was
+   checked against a file or a run in this repository; [spec] is
+   published hardware documentation; [inference] is reasoning not yet
+   tested.
+
+Table of Contents
+
+   1. The Engine
+   2. The Data Files
+   3. The PC Build
+   4. The Target
+   5. Tools and Libraries On Hand
+   6. Distribution Medium
+   7. Work Order
+   8. Open Questions
+
+1.  The Engine
+
+   src/ is hode release 0.2.9g by Gregory Montoir, a C++
+   reimplementation of the Heart of Darkness engine [verified,
+   src/README.txt]. It already carries platform layers for SDL2, PSP
+   and Wii (system_*.cpp) behind one interface, struct System in
+   src/system.h: palette and 8-bit rectangle uploads, a YUV path for
+   the PSX backgrounds, input as a bitmask, a millisecond clock, and a
+   22 kHz signed 16-bit audio callback.
+
+   File access goes through struct FileSystem in src/fs.h, which hands
+   back stdio FILE pointers. fs_posix.cpp scans the data directory for
+   the game's file names; fs_installer.cpp reads the web installer and
+   needs zlib, and main.cpp already leaves it out on _WIN32.
+
+   The logical screen is 256x192 at 8 bits per pixel [verified,
+   src/video.h]. Data is little-endian and is read through
+   READ_LE_UINT16/32, which byte-swap when kByteSwapData is set; the
+   Wii layer runs the engine big-endian this way [verified,
+   src/intern.h], so the SH-2 can take the same path.
+
+2.  The Data Files
+
+   The engine reads 30 files from the USA PC CD release, 489 MB in
+   all [verified, src/ASSETS and the engine's file name tables]:
+
+   +------------------+-------+--------------------------------------+
+   | File             | Count | Role                                 |
+   +==================+=======+======================================+
+   | HOD.PAF          | 1     | cutscene video, 430 MB               |
+   | SETUP.DAT        | 1     | menus, fonts, loading screen         |
+   | HOD.DEM          | 1     | recorded input for the attract demo  |
+   | xxxx_HOD.LVL     | 9     | per-level screens, sprites, objects  |
+   | xxxx_HOD.SSS     | 9     | per-level sound                      |
+   | xxxx_HOD.MST     | 9     | per-level monster scripts            |
+   +------------------+-------+--------------------------------------+
+
+   The nine levels are rock, fort, pwr1, isld, lava, pwr2, lar1, lar2
+   and dark. The largest single level file is PWR1_HOD.SSS at 6.9 MB.
+
+   src/ASSETS was unpacked from the installer and the installer's own
+   files removed. The full CD image, and the installer, are kept at
+   b:\hode\iso\, so src/ASSETS can always be rebuilt from them.
+
+3.  The PC Build
+
+   hode.sln holds hode_pc.vcxproj: Visual Studio 2017 Professional
+   15.6, toolset v141, Windows SDK 10.0.17134.0, Win32 and x64, linked
+   against the SDL 2.32.6 MSVC package in src/SDL [verified]. Upstream
+   sources compile unmodified; what MSVC lacks is supplied by
+   src/win32/:
+
+   +------------------+---------------------------------------------+
+   | File             | Supplies                                    |
+   +==================+=============================================+
+   | msvc_compat.h    | forced include: empty __attribute__,        |
+   |                  | strcasecmp, S_ISDIR, S_ISREG                |
+   | getopt.h         | getopt_long, long options only              |
+   | dirent.h         | opendir/readdir over FindFirstFile          |
+   | sys/param.h      | MAXPATHLEN                                  |
+   | sys/unistd.h     | an empty stand-in                           |
+   | packcheck.cpp    | static_assert on every PACKED struct size   |
+   +------------------+---------------------------------------------+
+
+   Dropping __attribute__((packed)) is safe because every struct it
+   marks is naturally aligned; packcheck.cpp fails the build if that
+   ever stops being true.
+
+   Both platforms build without warnings at /W3 with four narrowing
+   warnings disabled, and the Win32 Debug build runs from the loading
+   screen into the game data for 25 seconds without fault [verified].
+
+   hode.sln also holds hode_mon.vcxproj, a headless Win32 build that
+   measures what the engine allocates and reads; see hode_mon.txt.
+
+4.  The Target
+
+   Sega Saturn [spec]:
+
+   +--------------------+-----------------------------------------------+
+   | Part               | Detail                                        |
+   +====================+===============================================+
+   | CPUs               | 2 x Hitachi SH-2 at 28.6 MHz, big-endian      |
+   | Work RAM           | 1 MB high (0x06000000), 1 MB low (0x00200000) |
+   | VDP1               | sprites/polygons, 512 KB VRAM, 2 x 256 KB FB  |
+   | VDP2               | backgrounds, 512 KB VRAM, 4 KB colour RAM     |
+   | Sound              | SCSP + 68EC000, 512 KB sound RAM              |
+   | CD                 | double speed, about 300 KB/s                  |
+   | Cartridge port     | A-bus, CS0 window 32 MB at 0x02000000         |
+   +--------------------+-----------------------------------------------+
+
+   The engine's display needs map closely onto VDP2 [inference]: a
+   256-colour bitmap background takes the 8-bit 256x192 frame as is,
+   colour RAM holds the 256-entry palette, and copyRect becomes a copy
+   into VDP2 VRAM. The 22 kHz mixer output becomes a PCM stream played
+   by the SCSP.
+
+5.  Tools and Libraries On Hand
+
+   +---------------------------------------+---------------------------+
+   | Location                              | What                      |
+   +=======================================+===========================+
+   | n:\DEV\GAMES\SATURN\                  | GCC 16.2.0, sh2eb-elf,    |
+   |   sh2-gcc_16.2.0-win\toolchain        | C++, newlib libc/libm     |
+   | n:\DEV\GAMES\SATURN\Kronos            | Kronos emulator source,   |
+   |                                       | VS2017 build              |
+   | e:\Saturn\DEV                         | Sega SGL 3.00 libraries   |
+   |                                       | (LIB*.A), iapetus,        |
+   |                                       | pseudosaturn, old tools   |
+   | e:\Saturn\SaturnOrbit                 | SaturnOrbit kit: SGL      |
+   |                                       | 3.02j, SBL 6.01, COFF and |
+   |                                       | ELF GCC build scripts     |
+   +---------------------------------------+---------------------------+
+
+   The cross compiler builds the whole engine with no upstream edit
+   [verified, tools/sh2_size.py]. Two things are supplied from outside
+   upstream: src/saturn/endian.h, because newlib has no <endian.h>, and
+   -D__INT32_TYPE__=int, because newlib types int32_t as long on
+   sh-elf and upstream assumes int.
+
+   Linked for the SH-2, the engine's code and static data come to about
+   265 KB at -Os, 13 percent of work RAM, and 305 KB at -O2
+   [verified, sh2_size.txt 2]. The heap, not the code, is what does not
+   fit.
+
+6.  Distribution Medium
+
+   A cartridge is ruled out by size alone: the data is 489 MB and the
+   whole CS0 window is 32 MB [spec]. A CD-ROM image holds it with room
+   to spare - a 74-minute disc is 650 MB, and the original PC CD image
+   is 644 MB.
+
+   The build will produce a bin/cue image: a Saturn IP.BIN in the
+   system area, the executable as the first file, and the 30 data
+   files beside it. Kronos loads bin/cue directly.
+
+   The CD can feed the cutscenes. Across every cutscene in HOD.PAF the
+   most read in any one second is 236 KB, against about 300 KB/s from
+   a double-speed drive; every full-screen cutscene hits that same
+   ceiling, which reads as a cap the format was mastered to [verified
+   for the figure, measurements.txt 4; inference for the cap].
+
+7.  Work Order
+
+   The engine is made to run under the Saturn's rules on the PC first,
+   where it is easy to measure and debug (CLAUDE.md rule 22); the Saturn
+   build then needs only its own drawing, sound, input and CD layers.
+
+   1. PC build runs (done, section 3).
+   2. Measure on PC what the Saturn must hold (done, measurements.txt).
+      As upstream loads, no level fits in 2 MB (see Open questions).
+   3. Every run starts fresh and replays exactly (done, changes.txt 2).
+   4. The memory box: every engine allocation in pools the size of the
+      Saturn's RAM (done, arena.txt).
+   5. Samples in the Saturn's form: converted to 8 bits and 11 kHz as
+      they load, a table keeping some at 22 or 5.5 kHz, and inside the
+      box (done, samples.txt); pwr1 fits with its 30 largest at 5.5 kHz
+      (samples.txt 5).
+      Mixed as the sound chip would from a 512 KB sound RAM cache
+      (residency.txt 3).
+   6. The CD: read times modelled, and where cutscenes and the loading
+      screen fit around a level's memory (arena.txt 5).
+   7. A speed test on the Saturn: in Kronos the engine plays rock at
+      its 12.5 frames a second, a frame's work about 56 ms of its 80
+      (saturn_engine.txt 8). On hardware: to come.
+   8. hode_sat, on a hardware layer of its own rather than a Sega
+      library: the engine draws its own frames, so it needs only a VDP2
+      bitmap and palette, the pad, a timer, SCSP voices and CD reads.
+      Done: a disc image (tools/mkiso.py), a skeleton that tests the
+      hardware (saturn_boot.txt), and the engine on a System and a
+      FileSystem of its own, reading the game's files from the disc
+      through the CD block (saturn_engine.txt); built by
+      tools/sat_build.py, driven in Kronos by tools/kronos.py, which
+      replays recordings frame for frame as the PC played them and
+      profiles them; the samples come converted on the PC, and the
+      SCSP plays them (saturn_sound.txt); the screen changes are read
+      ahead (saturn_engine.txt 9), and the game starts at its menu,
+      read in parts behind the title (menu.txt). To come: saves past a
+      reset, and cutscenes, which the options menu also needs.
+
+8.  Open Questions
+
+   o  Memory. Work RAM is 2 MB in two 1 MB banks. Upstream's PC
+      loading peaks at 6 to 15.3 MB per level, and per-screen loading
+      (the PSX path) still at 3 to 10.9 MB at a checkpoint's start,
+      most of it decompressed sound [measurements.txt 2, 5]. Neither
+      path frees a screen's data when Andy leaves it. The build may
+      require the 4 MB RAM cartridge. With it, work RAM holds any level
+      with a window of screens resident: at most 3.3 MB with every
+      sprite resident [measurements.txt 6]. Sound RAM does not: the
+      samples a window's sprites and backgrounds can start come to 1.6
+      to 4.2 MB at 8 bits, against 512 KB, while 10 to 31 samples per
+      screen were heard [measurements.txt 6, 7]. How samples move
+      between bulk storage and sound RAM is open.
+   o  Cutscene memory. Playback takes about 0.7 to 1.1 MB over setup
+      [measurements.txt 4], and upstream plays a level's opening
+      cutscene after loading that level's data, so on the Saturn the
+      two cannot be resident together in that order.
+   o  Which SH-2 runs what: the slave SH-2 is free for PAF decoding
+      or the mixer.

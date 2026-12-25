@@ -1,0 +1,671 @@
+SATURN HODE                                                    Port Note
+
+
+                       THE ENGINE ON THE SATURN
+
+
+Abstract
+
+   hode_sat runs the engine on the Saturn: the game's own files read
+   from the disc through the CD block, every allocation in the memory
+   box, frames drawn into the VDP2 bitmap, the pad, and sound played by
+   the SCSP. In Kronos it boots from its disc to the game's menu
+   (menu.txt) and plays the levels at the game's 12.5 frames a
+   second. This note says how
+   it is built and run, how high work RAM divides, how the disc is
+   read, how frames and input reach the engine, and what it costs. The
+   boot and the hardware layer beneath it are saturn_boot.txt.
+
+Table of Contents
+
+   1. Building and Running
+   2. High Work RAM
+   3. Reading the Disc
+   4. Files
+      4.1. Saves
+   5. Frames and Input
+   6. Time and Sound
+   7. The Game
+   8. First Figures
+   9. Reading Ahead
+   10. Open Questions
+
+1.  Building and Running
+
+      py -3.10 tools/sat_build.py --run binary --gdb 43434
+      py -3.10 tools/kronos.py log
+      py -3.10 tools/kronos.py status
+      py -3.10 tools/kronos.py "input right" "frames 30" "shot a.png"
+      py -3.10 tools/sat_build.py --replay recordings/X.dem \
+          --run binary --gdb 43434
+      py -3.10 tools/kronos.py "until 2100" framelog
+
+   tools/sat_build.py, whose default target is the game, compiles the
+   engine - the files tools/sh2_size.py measures - and src/saturn/'s
+   Saturn layer with sh2eb-elf-g++ -O2, links them with newlib and
+   libnosys at 06004000H (src/saturn/hode_sat.ld), and writes
+   build/sat/game/ (saturn_boot.txt 1). The disc carries the game's
+   files from src/ASSETS under their own names, HOD.PAF's 430 MB of
+   cutscenes among them unless --no-paf, and the samples converted on
+   the PC (section 7): about 525 MB, 95 MB without HOD.PAF.
+
+   --run binary starts the program at once and keeps the disc in the
+   drive; --run disc boots it through the USA BIOS, some 20 s more.
+   Kronos gets the 4 MB RAM cartridge (--cartridge dram32), which the
+   memory box needs. The program writes what it does to g_satLog, a
+   ring of 4 KB in RAM that kronos.py log reads, and keeps its counters
+   in g_satStatus (sat_status.h), which kronos.py status reads.
+
+   +-------------------+-----------------------------------------------+
+   | File              | Does                                          |
+   +===================+===============================================+
+   | sat_main.cpp      | satMain(): the disc, the box, the Game, the   |
+   |                   | levels in turn; satHalt() for a fatal error   |
+   | system_saturn.cpp | the System; the log; newlib's _write and      |
+   |                   | _sbrk; new and delete; the box's pools; the   |
+   |                   | recording hooks                               |
+   | sat_fs.cpp        | the FileSystem: a FILE over the disc          |
+   | sat_cd.cpp        | the CD block and the root directory           |
+   | sat_hw.cpp        | video, pad, timer (saturn_boot.txt 5)         |
+   | sat_start.cpp     | the static constructors, then satMain()       |
+   +-------------------+-----------------------------------------------+
+
+2.  High Work RAM
+
+   +----------------------+-----------------------------------+--------+
+   | Part                 | Holds                             | KB     |
+   +======================+===================================+========+
+   | 06000000H-06003FFFH  | the boot ROM's                    |     16 |
+   | .text, .rodata,      | the engine and the Saturn layer   |    278 |
+   | .data                |                                   |        |
+   | .bss                 | statics: the log, the engine's    |     32 |
+   |                      | own                               |        |
+   | the library heap     | newlib's FILEs and their buffers  |     16 |
+   | the high pool        | the memory box (arena.txt 2)      |    608 |
+   | spare                |                                   |     42 |
+   | the stack            | from 06100000H down               |     32 |
+   +----------------------+-----------------------------------+--------+
+
+   hode_sat is compiled with NDEBUG, as the PC's Release builds are: no
+   assert is checked, and their 391 checks and their messages are 36 KB
+   of the program not there. The program, the library heap and the
+   stack leave 650 KB, so the
+   memory box's high pool is 608 KB, on the PC as on the Saturn
+   (arena.txt 2). A program too big for that stops at power-on, before
+   the title, never later. What need not be in work RAM is not: the
+   CD's caches are in VDP1's video RAM (sections 4 and 9); the buffer
+   the engine's mixer is given each game frame, which it leaves alone
+   as the SCSP plays the sound, is VDP2 RAM no frame shows, rows 224 to
+   255 of page 0; the engine's buffer for converting a sample is taken
+   from the heap only while it converts, which the Saturn never does
+   (samples.txt 2). Low work RAM
+   is the low pool, whole; the cartridge the cart pool, through the
+   cache. arena_platformReserve() (system_saturn.cpp) places the pools.
+   Video RAM holds both frames (section 5), so work RAM holds no copy of
+   the screen.
+
+   The cartridge is checked before the box is made (satCartProblem(),
+   sat_hw.cpp), and without it the game stops there, a red bar saying
+   so. A cartridge answers an ID byte at 24FFFFFFH: 5CH is the 32 Mbit
+   RAM one, as the Action Replay 4M Plus, which has its RAM, answers too;
+   5AH the 8 Mbit; 21H to 24H a backup RAM one, which holds saves, every
+   other byte, at 04000000H, and no RAM the box can use; FFH or 00H no
+   cartridge. On 5CH the RAM is tried past the cache, at 22400000H, a
+   word of its own at the start of each megabyte and at the end, so that
+   a smaller RAM seen again further on fails. Kronos's 128 Mbit
+   development cartridge, 16 MB at 04000000H with no known ID, is not
+   used. The IDs are those Kronos gives its cartridges; its backup RAM
+   ones read 00H at the ID's address, so they get the plain bar.
+
+   +-------------+-----------------------------------------+
+   | ID          | The bar                                 |
+   +=============+=========================================+
+   | 5CH, tried  | none: the game goes on                  |
+   | 5CH, failed | 4MB RAM CART: RAM TEST FAILED           |
+   | 5AH         | 1MB RAM CART: REQUIRES 4MB RAM CART     |
+   | 21H to 24H  | BACKUP RAM CART: REQUIRES 4MB RAM CART  |
+   | any other   | REQUIRES 4MB RAM CART                   |
+   +-------------+-----------------------------------------+
+
+   The SCU's A-bus registers for the cartridge, its wait states (ASR0)
+   and refresh (AREF), are left as the BIOS sets them; Kronos keeps
+   them but does not use them.
+
+3.  Reading the Disc
+
+   The CD block is driven directly (sat_cd.cpp), with the commands
+   Kronos's model of it (cs2.c) follows: Abort File, End Data
+   Transfer and Set Sector Length at start, Set CD Device Connection to
+   filter 0, whose sectors go to buffer partition 0, then Play Disc,
+   Get Sector Number, Get Sector Info, Get Then Delete Sector Data and
+   Delete Sector Data. A command is CR1-CR4, CR4 written last, answered
+   in the same registers with CMOK set in HIRQ; a sector's 2048 bytes
+   are read 32 bits at a time from the data transfer register,
+   25818000H. The root
+   directory of the disc mkiso.py writes is read once, into a table of
+   names, first sectors and sizes.
+
+   A Play costs a seek, about a second of emulated time in Kronos, as on
+   a drive, against 1/150 s a sector once it reads. So the drive
+   streams: a read plays from its sector to the end of its file, and the
+   sectors pile up in the partition as the drive reads, up to the
+   block's 200. The next read takes them from there if it carries on
+   where the last stopped, drops those between if it starts up to 64
+   sectors further, and plays anew otherwise. Loading rock reads 7.4 MB
+   in 12 seeks.
+
+   A new play's sectors are told from the last play's by their FAD, not
+   by timing. The partition is emptied before the Play command, so none
+   of the new play's sectors goes with it, and the last play may still
+   deliver a sector or two until the command stops it: when the play's
+   first sector arrives, Get Sector Info gives the FAD of the sector at
+   the partition's head, and those before the play's first are deleted,
+   once a play. The seek is not relied on: Yabause 0.9.14 seeks in no
+   time, and the play's first sector can arrive in the same step as the
+   Play command. Emptied after it, the partition lost that sector, and
+   every read of the play took the sector after the one it asked for.
+
+   A read the disc does not give - a command unanswered or rejected, no
+   sector in 5 s - stops the game, CD READ FAILED with the file and the
+   offset on screen and in the log, sat_cd.cpp's reason logged before
+   it (sat_fs.cpp). A short read handed the engine a file cut off where
+   it expects data, which it does not check.
+
+4.  Files
+
+   The engine reads through stdio FILEs (fileio.cpp), so a file on the
+   disc is a FILE made by newlib's fopencookie() (sat_fs.cpp), with a
+   buffer of 1 KB. A read goes through a cache of 8 sectors read
+   together, at the end of VDP1's video RAM (sat_cd.h), or, when it
+   starts on a sector and takes whole sectors, straight from the disc
+   into the engine's memory. The 8 stop short
+   where the read-ahead cache (section 9) stops holding them: past a
+   background read ahead lie the next screen's sectors, which the drive
+   would seek to for nothing. Before refilling an unbuffered FILE,
+   newlib flushes every open FILE; with a buffer it does not, and the
+   engine reads a few bytes at a time. setup.cfg, the only file saved,
+   is kept in RAM and in the backup RAM (section 4.1).
+   FileSystem::readable() gives what the
+   read-ahead cache holds of a range, which a read takes without
+   waiting (menu.txt 3).
+
+4.1.  Saves
+
+   setup.cfg - the four players, their progress, their options - is
+   written to the internal backup RAM, 32 KB of battery-backed SRAM on
+   the odd bytes of 00180000H-0018FFFFH (sat_bup.cpp), as HODE_SETUP,
+   comment HEART DARK, and read back from it at boot. The format is the
+   boot ROM's, as Kronos's model of its backup library writes it, so the
+   BIOS's memory manager lists the save and other games' saves are left
+   as they are:
+
+   +----------+----------------------------------------------------------+
+   | Bytes    | Holds                                                    |
+   +==========+==========================================================+
+   | 0-63     | "BackUpRam Format" four times; blocks 0 and 1 reserved   |
+   | a save's | 80H at 0 (0 deleted); name at 4-14; language at 15;      |
+   | first    | comment at 16-25; date at 26-29, minutes since           |
+   | block    | 1980-01-01; size at 30-33; from 34 its other blocks, 2   |
+   |          | bytes each, then 2 bytes of 0, then the data             |
+   | its      | the list and data run on through them from byte 4, in    |
+   | others   | the list's order                                         |
+   +----------+----------------------------------------------------------+
+
+   Blocks are 64 bytes; setup.cfg's 212 take 5 of the 510. A save is
+   written into free blocks, the old one of its name then deleted and
+   the new one marked as started last, so a write cut short leaves the
+   old or none - and setup.cfg's own checksum catches a broken one. Only
+   unformatted RAM is formatted. The date is the SMPC's clock (INTBACK
+   status, ST-169). The tables of a write are on the stack, not in high
+   work RAM.
+
+   The game saves when a run ends, as on the PC (but not after a pause
+   menu jump, section 5), and on the Saturn also when the title's menu is
+   left and when Andy reaches a new checkpoint (rec_frame()), so a
+   console switched off keeps both. A replay saves nothing. When the
+   backup RAM has no room the save is not written, the RAM copy goes on,
+   and SAVE FAILED: BACKUP RAM FULL shows for 2 s, once a boot.
+
+   Checked in Kronos, whose backup RAM is its bkram.bin, against a
+   reader of the format written apart (outside the repository): the
+   title's save and rock_cp00_20261222_043822.dem's five checkpoints
+   wrote one 5-block save, each time in fresh blocks, a Guardian Heroes
+   save beside it untouched; it read back at the next boot; a full RAM
+   failed as above and changed nothing.
+
+5.  Frames and Input
+
+   The engine hands its frame over with copyRect(), at 256x192, and
+   clears its back buffer right after a frame is shown
+   (Video::clearBackBuffer). So the System draws into the page of video
+   RAM that is not shown and shows it after updateScreen(), with the
+   palette and NBG0's scroll for a screen shake. After a flip the page
+   to draw holds the frame before last; a frame drawn whole, as the
+   engine's are, replaces it, and a partial update first copies the
+   shown frame across, so the page holds what the PC's off-screen
+   buffer would. The frame sits at 32, 16 of the page.
+
+   The VDP2 enlarges it to the screen, NBG0's coordinate increment under
+   1 (satSetZoom(), sat_hw.cpp): no pixel is drawn again, and an
+   enlargement takes no more of video RAM's access cycles. The step's
+   fraction has 8 bits, and the scroll, its origin, centres the frame,
+   a shake moving it from there. There are no in-between colours: a
+   bitmap pixel that two screen pixels fall on shows twice.
+
+   The screen is 320 or 640 pixels a line, 224 lines either way, not
+   interlaced (TVMD, set with the zoom): the 640 mode samples the same
+   bitmap twice as finely across, so that a column of the frame is 2 or
+   3 of its pixels, not 1 or 2 of 320's - half a 320 pixel's difference
+   rather than a whole one. Both modes run the SH-2 at the same clock,
+   so the timer's rate holds. Changing between them changes the dot
+   clock; it is done in a vertical blank.
+
+   +---------+-------+--------------+-----------+--------------------------+
+   | ZOOM    | Line  | Step, x by y | Shown     | Doubled                  |
+   +=========+=======+==============+===========+==========================+
+   | OFF     |   320 | 256 by 256   | 256 x 192 | nothing; a border at     |
+   |         |       |              |           | each side, 32 by 16      |
+   | FILL    |   320 | 205 by 220   | 320 x 224 | every 4th column, every  |
+   |         |       |              |           | 6th row                  |
+   | 7/6     |   320 | 219 by 220   | 299 x 224 | every 6th column and     |
+   |         |       |              |           | row; a band of 10 at     |
+   |         |       |              |           | each side                |
+   | FILL HI |   640 | 102 by 220   | 320 x 224 | columns 2 and 3 pixels   |
+   |         |       |              |           | in turn; every 6th row   |
+   | 7/6 HI  |   640 | 110 by 220   | 298 x 224 | columns 2, 2 and 3; every|
+   |         |       |              |           | 6th row; side bands      |
+   | WIDE HI |   640 | 102 by 256   | 320 x 192 | columns 2 and 3 in turn; |
+   |         |       |              |           | rows as they are, a band |
+   |         |       |              |           | of 16 lines above and    |
+   |         |       |              |           | below                    |
+   +---------+-------+--------------+-----------+--------------------------+
+
+   Steps are in 256ths, and Shown in 320 pixels' widths. WIDE HI is the
+   start's. 220 down, not 219, reaches the frame's last row by the
+   screen's last line; 102 across at 640 shows 255 of the 256 columns,
+   half of one lost at each side rather than a sliver of border shown.
+   FILL is the shape a 4:3 television gives the frame, as the PC's
+   monitor did: a line fills it across and 224 lines down, pixels some
+   8% narrower than they are tall at 320; 7/6 keeps the pixels' own
+   shape, and WIDE HI is a quarter wider than the frame. What is drawn
+   outside the frame - the error's red bar across the screen's top,
+   which so shows unzoomed - is outside the screen too; the pause menu,
+   the messages and the loading line lie inside it at every zoom, and
+   are enlarged with it.
+   The flip - page, palette and scroll together - is made in a vertical
+   blank, so the whole of the next frame shows it. Kronos, like the
+   VDP2, takes the registers line by line but the bitmap as it stands
+   when the lines are drawn: a page changed while the screen was drawn
+   left the lines above on the old page, which the engine had already
+   cleared, a black band down to where the beam was, about one frame in
+   400. updateScreen() only makes the flip pending; it is done in the
+   next blank in sleep(), which waits out the 80 ms frame anyway, or
+   before anything is drawn into the page still shown. The engine's
+   clear of the whole screen is held back meanwhile, and dropped when
+   the next frame's whole copy comes. Stepped through 400 frames of a
+   replay with a screenshot each, no band came; frames over 80 ms stayed
+   at 2.2% (section 8).
+
+   The pad is read once a frame (sat_hw.cpp): the D-pad moves, A runs,
+   B jumps, C shoots, Start is the PC's Esc, the exit menu. X, in a
+   level and not in a replay, opens the pause menu (sat_menu.cpp), a
+   box over the game in the 5x7 font; the game stops inside
+   processEvents() until it closes, so no frame runs and no random
+   number is drawn. Y and Z do nothing.
+
+   +-----------------+----------------------------------------------------+
+   | Line            | Does                                               |
+   +=================+====================================================+
+   | MUTE            | the sound off or on, as the PC's M key: only what  |
+   |                 | is heard                                           |
+   | CHEATS          | all seven on or off (127, hode.ini cheats=127 on   |
+   |                 | the PC); the game then shows its debug line        |
+   | GO TO           | Left and Right step through every level's          |
+   |                 | checkpoints in stage order, round from DARK to     |
+   |                 | ROCK, from where the player is, marked (CURRENT);  |
+   |                 | A or Start jumps there                             |
+   | NEXT CHECKPOINT | the run ends at the next checkpoint, as the PC's N |
+   |                 | key does                                           |
+   | DIFFICULTY      | EASY, NORMAL, HARD; the monster scripts read it    |
+   |                 | as they decide, so it holds from then on           |
+   | CUTSCENES       | on or off; off, and fixed, without HOD.PAF         |
+   | ZOOM            | OFF, FILL, 7/6, FILL HI, 7/6 HI, WIDE HI (section  |
+   |                 | 5's table), at once, the game behind the menu as   |
+   |                 | it will show                                       |
+   | EXIT            | closes the menu, as B does from any line           |
+   +-----------------+----------------------------------------------------+
+
+   A jump ends the run as next_checkpoint does - PlayerInput::warpTo,
+   read by Game::mainLoop() - and the next starts fresh there, its level
+   loaded from the disc; its progress is not saved (sat_main.cpp). The
+   levels are named ROCK, FORT, POWER 1, ISLAND, LAVA, POWER 2, LAIR 1,
+   LAIR 2 and DARK, the checkpoints counted from 0, as the game's debug
+   line, hode.ini and the recordings count them. While the menu is up
+   the sound's voices are stopped, those still playing starting again
+   where they are when the game goes on, and colours 0 and 255 are black
+   and white; buttons held when it closes are the game's only once let
+   go, so the B that closes it is no jump.
+
+6.  Time and Sound
+
+   getTimeStamp() is milliseconds of the SH-2's free-running timer at
+   its clock / 128, which the engine paces its 80 ms frames by; the
+   timer wraps every 312 ms, and the time read after a longer
+   stretch without a read - a level's loading - comes out short
+   (saturn_boot.txt 5).
+
+   As on the PC (changes.txt 4), a level runs exactly one 80 ms frame
+   of sound per game frame (rec_frame()), from an empty buffer and the
+   mixer's tick phase at 0: the sound scripts draw on the game's random
+   generator, so the game plays the same. Each tick the scripts fill the
+   mixer's queue - each sound playing, its sample, place, gain and pan -
+   and the PC sums it in software (Mixer::mix). The Saturn sets
+   Mixer::_voices, so mix() hands it the queue instead
+   (system_saturn.cpp satVoices), and the SCSP's voices play it
+   (saturn_sound.txt). At most 16 sounds play at once, the engine's own
+   limit, against the SCSP's 32 voices.
+
+   Outside a level - the title and its menus - no game frame ticks the
+   sound, so System::sleep() does: one tick for each 80 ms of the
+   timer gone, starting over rather than catching up after a stretch of
+   more than a second without a wait, a load. The PC's audio thread
+   ticks it there; without this the menu's sounds were queued and never
+   played.
+
+7.  The Game
+
+   satMain() does what upstream's main.cpp does, without its command
+   line and ini: the disc's directory, arena_init(), the Game,
+   SETUP.DAT, then every level from rock's first checkpoint as a new
+   game, at the normal difficulty and without cheats. No menu, no save,
+   and cutscenes only if HOD.PAF is on the disc. A fatal error - the
+   box full, a file missing - is written to the log and across the
+   top of the screen, and the program stops.
+
+   The samples come from the disc already converted, in the .S8 files
+   tools/sat_build.py makes with hode_mon (samples.txt 2).
+
+   A replay: tools/sat_build.py --replay FILE.dem puts an hode_pc
+   recording on the disc as REPLAY.DEM, and the game's own demo player
+   plays it for HOD.DEM, from its level and checkpoint, with its seed,
+   rounds and cheats, as hode_mon --replay does. Each frame the same
+   checksum the PC recorded (rec_format.h) is taken and compared; the
+   recording's checksums, up to 36864 frames, wait in video RAM bank B,
+   which nothing shows, and so does each frame's work in ms
+   (sat_status.h), as work RAM has no room. Bank B also holds the
+   loading image, decoded (menu.txt 4). The run stops at the
+   recording's end, with the count of frames that differed on the
+   screen and in the log.
+
+   A cutscene: tools/sat_build.py --cutscene N puts HOD.PAF on the disc
+   and has the game play cutscene N once at boot, before the menu, with
+   the memory box all but empty, then go on to the menu. Each of its
+   frames counts as a game frame, its work - the CD reads, the
+   decoding, the copy to video RAM - from the end of one frame's wait
+   to the start of the next, in the frame log as a level's; the log
+   has its frames, its time, the sectors read and the time spent in
+   them, and the box's peak. Its sound is streamed to the SCSP
+   (saturn_sound.txt 7).
+
+   A cutscene the game plays, in a replay or in play, is timed apart
+   from the level frame it plays in, from its sound's start to its end
+   (System_Saturn::cutsceneStart(), cutsceneEnd()), and logged at its
+   end: its lead, from the end of the level's last frame to its
+   sound's start, with the sectors, the time and the seeks of its reads;
+   its first frame; and its other frames, their time and the slowest.
+
+   +------------------------------+-----------------------------------+
+   | kronos.py command            | Does                              |
+   +==============================+===================================+
+   | until N                      | runs until the game frame counter |
+   |                              | is N                              |
+   | framelog [FROM]              | each frame's work: its spread,    |
+   |                              | the slowest, runs over 80 ms      |
+   | profile start, stop, dump F  | Kronos's SH-2 cycle profiler      |
+   |                              | (monitor profile)                 |
+   | profile report F [N]         | its top N functions, named from   |
+   |                              | the ELF                           |
+   +------------------------------+-----------------------------------+
+
+   A replay plays the same each time, so a stretch of it can be found
+   with framelog and profiled with until and profile.
+
+8.  First Figures
+
+   In Kronos, with its GDB stub on, replaying
+   rock_cp00_20261222_043822.dem, 2055 frames of rock from its start:
+   every frame's checksum matched the PC's. A frame's work is the
+   game's logic, its drawing into RAM, the copy to video RAM and the
+   sound; Kronos's SH-2 timing is its model, not the hardware.
+
+   +------------------------+--------------------+--------------------+
+   | Frames' work           | Sound summed on    | Sound played by    |
+   |                        | the SH-2           | the SCSP           |
+   +========================+====================+====================+
+   | under 40 ms            |               0.2% |                51% |
+   | 40 to 79 ms            |                20% |                46% |
+   | 80 ms or more          |                80% |               2.2% |
+   | mean                   |             196 ms |  42 ms, the screen |
+   |                        |                    |  changes aside     |
+   +------------------------+--------------------+--------------------+
+
+   Profiled over 22 busy frames, many shadow creatures on screen and
+   the sound summed on the SH-2, Mixer::mix took half the cycles and
+   three quarters with what it calls - chiefly libgcc's shift helpers,
+   __ashiftrt_r4_14 and the like, as the SH-2 shifts by 1, 2, 8 and 16
+   only and the mixer shifts by 9 and 14 for every sample. Then came
+   sprite drawing (Video::decodeSPR, 6%) and the shadow effect
+   (Video::applyShadowColors, 4%). More creatures play more sounds; the
+   SH-2 cannot sum them inside a frame, and the SCSP sums them for
+   nothing.
+
+   The frames left over 80 ms are the screen changes: 21 in the replay,
+   when the next screens' backgrounds are read and the new screen's
+   picture decoded; section 9 has what they cost. The level's start
+   takes 16 s, rock's samples read converted (samples.txt 2) where they
+   took about 100 s converted on the SH-2.
+
+   pwr1's and pwr2's rippling screens run two whole-screen passes every
+   frame: Game::transformShadowLayer(), the wave, each pixel taken from
+   the picture shifted by its own offset, then
+   Video::applyShadowColors(), each pixel recoloured from the waved one
+   a 96 KB table of positions points to. Over frames 300 to 399 of
+   pwr1_cp02_20261222_044710.dem, profiled:
+
+   +-------------------------+-------------+-------------+-------------+-------------+-------------+
+   | Cycles, 100 frames      | a byte a    | four a      | and NDEBUG  | and the     | and offsets |
+   |                         | store       | store       |             | wave split  | unswapped   |
+   +=========================+=============+=============+=============+=============+=============+
+   | the whole frame         |     342.5 M |     311.2 M |     283.4 M |     262.3 M |     269.0 M |
+   | the vblank wait in it   |             |             |             |      16.5 M |      33.6 M |
+   | transformShadowLayer()  | 89.4 M, 26% | 65.0 M, 21% | 64.9 M, 23% | 45.6 M, 17% | 45.7 M, 17% |
+   | applyShadowColors()     |     117.5 M |     113.6 M |      94.9 M |      94.9 M |      84.7 M |
+   | frames at 60 to 79 ms   |          0% |          0% |          0% |         45% |         45% |
+   | frames at 80 to 99 ms   |         14% |         45% |         83% |         52% |         52% |
+   | frames at 100 to 159 ms |         84% |         52% |         14% |          0% |          0% |
+   | the replay's mean frame |      104 ms |       93 ms |       87 ms |       80 ms |       77 ms |
+   +-------------------------+-------------+-------------+-------------+-------------+-------------+
+
+   The whole frame counts the wait for the vertical blank: a frame
+   done sooner waits longer, so the last column's total is higher
+   while its work, the total less the wait, is 235.4 M against 245.8 M.
+   The frame that brings the rippling screen in waits on the CD and
+   takes 173 to 255 ms in Kronos, as the read falls.
+
+   The shadow's table of positions is stored in the CPU's own byte
+   order as Game::decodeShadowScreenMask() sums its deltas, not the
+   file's little-endian, so applyShadowColors() reads each position
+   with one 16-bit load and no swap. Every table in the game's
+   recordings begins at an even address; one at an odd address would
+   be read a byte at a time.
+
+   applyShadowColors() takes four pixels a word only on a rectangle
+   whose position, width and pitch are multiples of four. pwr1 cp02's
+   shadow is 155 pixels wide by 192 rows, so it is recoloured a pixel
+   at a time: the four-a-word path does not run there.
+
+   The wave split: an offset can carry a pixel past the row's last only
+   near the row's end, so up to the safe width - the row less the
+   table's largest offset, measured as it is loaded, rounded down to
+   four - the wave takes its pixels with no clamp, no compare and no
+   branch, and only the rest as upstream, clamped. pwr1's and pwr2's
+   largest offset is 6: 248 of each row's 256 pixels, and 671 of the
+   screen's 49152 ever needed the clamp.
+
+   With asserts off (section 2) rock_cp00_20261222_043822.dem's mean
+   frame goes from 44 to 38 ms; the shadow pass checked each pixel's
+   position against the screen. The pixels are the same: the front and
+   shadow layers' hashes, frame by
+   frame over every pwr1 and pwr2 recording and two of rock's, match
+   the byte-a-store code's, but in a cutscene's frames, where the layers
+   hold memory nothing has drawn and differ from run to run. The four
+   pixels of a word are taken apart by fixed shifts: a shift by a count
+   that varies is a libgcc call on the SH-2, and so written the shadow
+   pass was slower than before. Its time is in its reads - each pixel's
+   2-byte position, then the pixel it points to - and every buffer of
+   both passes is in the cartridge, where the arena puts blocks of
+   16 KB or more (arena.txt 3).
+
+   The intro, cutscene 0, played whole by sat_build.py --cutscene 0,
+   upstream's decoder against the port's (changes.txt 5): 4075 frames
+   of 100 ms, 407.5 s. PafPlayer::mainLoop() waits at least 10 ms a
+   frame and never catches up, so each frame over 100 ms adds its
+   excess. Profiled over frames 100 to 399, credits on a starfield, and
+   over 2213 to 2306, upstream's heaviest run; a time a frame is at
+   Kronos's 26.8 MHz.
+
+   +-------------------------------+----------------+----------------+
+   | The intro                     | upstream's     | the port's     |
+   |                               | decoder        | decoder        |
+   +===============================+================+================+
+   | played in                     |        442.9 s |        409.9 s |
+   | frames under 60 ms            |          14.3% |          99.5% |
+   | frames at 60 to 79 ms         |          14.1% |           0.5% |
+   | frames at 80 to 99 ms         |          39.3% |             0% |
+   | frames at 100 to 159 ms       |          32.2% |             0% |
+   | the slowest but the first     |         147 ms |          66 ms |
+   | decoding, frames 100 to 399   |          43 ms |          17 ms |
+   | decoding, frames 2213 to 2306 |          75 ms |          28 ms |
+   | the sound's decoding          |           6 ms |         2.5 ms |
+   | reading the disc              |         7.5 ms |         7.5 ms |
+   | the copy to video RAM         |           4 ms |           4 ms |
+   +-------------------------------+----------------+----------------+
+
+   Upstream's decoder spent most of its time in calls: each 4x4 block
+   it copied was four calls to memcpy of 4 bytes, and each masked block
+   tested its bits by a shift by a count that varies, a libgcc call on
+   the SH-2, as was the sound's signed shift of every sample by 7. The
+   port's decoder moves a row of a block at once, its bytes all read
+   before any is written, as the PC's memcpy of 4 bytes does: a block
+   may be copied from its own page a pixel away. Every frame of the 50
+   cutscenes, on the PC, decodes to the same picture, palette and sound
+   as upstream's.
+
+   The disc keeps up: the drive streams the file from the play's start
+   (section 3); the intro read 43208 sectors, 84 MB, in 30.7 s of
+   reading. Its first frame, the header and the 256 KB read before it,
+   takes 255 ms. The box's peak was 1492 KB, the setup's included. Of
+   the 2.4 s over the 407.5, the first frame is 155 ms; the rest is
+   0.55 ms a frame, on the mean, past its 100 ms.
+
+   In a level, replaying rock_cp00_20261223_160110.dem with HOD.PAF on
+   the disc, its 3739 frames all the PC's: cutscene 1, 16.5 s, plays
+   four times, and Andy's fall, 23, 4 s, five. The wait from the level
+   to a cutscene's first picture is its lead and its first frame:
+
+   +----------------------+-----------------+-----------------+
+   |                      | cutscene 1      | cutscene 23     |
+   +======================+=================+=================+
+   | lead                 | 642 to 654 ms   | 261 to 568 ms   |
+   |   reading            | 8 sectors, 1    | 8 sectors, 1    |
+   |                      | seek, 553 to    | seek, 231 to    |
+   |                      | 603 ms          | 537 ms          |
+   | first frame          | 309 ms          | 275 ms          |
+   | the wait             | 0.95 s          | 0.54 to 0.84 s  |
+   | the rest, nominal    | 16.4 s          | 4.0 s           |
+   | the rest, played     | 16.83 s         | 4.33 s          |
+   | the slowest frame    | 56 ms           | 93 to 101 ms    |
+   +----------------------+-----------------+-----------------+
+
+   The lead is the drive's seek to the cutscene's header, longer the
+   farther the drive was from it; its 16 KB of header and tables read
+   in a few ms. The first frame reads the blocks the file has ahead of
+   it, 90 to 97 KB. A cutscene that starts in the frame the screen
+   changes has that frame's loading in its lead too: cutscene 1 at
+   frame 1702, 2465 ms, 283 sectors and 3 seeks. Its frames play as
+   the others' only because the wait's read-ahead does not run in a
+   cutscene (section 9): when it ran, a play started after a screen
+   change fetched that change's hints between frames, each a seek away
+   from HOD.PAF and back, and took 65.3 s, its slowest frame 694 ms.
+   Upstream read the cutscene's offset from the file's start before
+   each load, a seek more, 0.4 to 1.1 s of the wait (changes.txt 3).
+9.  Reading Ahead
+
+   Entering a screen loads the backgrounds of its neighbours not yet
+   loaded (residency.txt 2), in the frame Andy crosses over, and the
+   game waits for them. Which screens the next change will load is
+   known a change ahead: the neighbours of the new neighbours. So on
+   each change the engine hints them to the file system
+   (FileSystem::prefetch(), changes.txt 3), those the way Andy was
+   going first, and reads them when it always did; the hint only lets
+   their bytes be there.
+
+   On the Saturn the hint becomes ranges of sectors (sat_fs.cpp), and
+   System::sleep() spends what is left of each frame's wait, short of
+   2 ms, moving the sectors the drive has read into a cache
+   (satCdPump(), sat_cd.cpp): 244 sectors, 488 KB, of VDP1's video RAM,
+   which the port leaves idle, from 25C02000H, the oldest pushed out
+   first. A hint is cut to what the cache holds, so that it never
+   pushes out its own first ranges, and what the cache holds of it
+   already counts as just used. The pump never waits on the drive,
+   which reads on into its partition while the game works. A read takes
+   what the cache holds and asks the drive for the rest. It does not run
+   while a cutscene plays (its sound streamed, sat_scsp.h): a cutscene
+   reads HOD.PAF as the drive streams it, and the pump's ranges, the
+   level's screens elsewhere on the disc, would seek the drive away and
+   back each frame (section 8).
+
+   Replaying rock_cp00_20261222_043822.dem, the emulated time counted
+   in Kronos's screen refreshes, not the SH-2's timer:
+
+   +------------------------------+-------------------+-------------------+
+   |                              | no read-ahead     | read-ahead        |
+   +==============================+===================+===================+
+   | the replay, 2055 frames      |           175.0 s |           172.7 s |
+   | lost in frames over 80 ms    |            10.3 s |            8.0 s  |
+   | screen changes, 21           |                   |                   |
+   |   in file order              |  100 to 566 ms    |  the same         |
+   |   out of order, the worst 5  |  566 to 2450 ms   |  283 to 1700 ms   |
+   +------------------------------+-------------------+-------------------+
+
+   rock's screens lie in the file in the order Andy crosses them, so
+   while he goes that way the drive's own streaming (section 3) has
+   read the next one already and the hint adds nothing. It pays when he
+   turns back or the next screen lies elsewhere in the file. The worst
+   change left, 1.7 s, loads screen 15's background, 441 sectors, more
+   than the cache holds.
+
+   What is left of a change is the SH-2's. Profiled over the 626 ms of
+   frame 121's change: decodeLZW, the new screen's picture and shadow
+   mask, 41%; satScspFrame copying new samples to sound RAM 11%;
+   copying the cached sectors out of VDP1's RAM, 16 KB in 5.5 ms, 12%;
+   the shadow tables about 10%.
+
+10. Open Questions
+
+   o  The screen changes: decodeLZW's share - a faster decoder, or the
+      pictures stored in a form quicker to decode - the cached sectors
+      copied by SCU DMA, and backgrounds larger than the cache.
+   o  The save seen in the BIOS's own memory manager, which Kronos's
+      debug stub cannot drive.
+   o  The menu, the loading and hint screens, and cutscenes with
+      HOD.PAF on the disc.
+   o  Whether the 4 MB RAM cartridge needs the SCU's ASR0 and AREF set
+      on the hardware, its refresh especially, or keeps what the BIOS
+      leaves (section 2).
+   o  Whether a frame's work stays inside 80 ms on every level and on
+      the hardware: the other levels' recordings replayed (section 7).
+   o  pwr1's ripple: its buffers in high work RAM rather than the
+      cartridge, the shadow pass's reads, the second SH-2 (section 8).
+   o  Time across loading: a timer that does not wrap, or the vertical
+      blank counted in an interrupt.
